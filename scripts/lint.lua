@@ -1,0 +1,488 @@
+-- scripts/lint.lua
+-- Scope-aware static checks for nvim-dapper. Replaces the four shell-grep
+-- lints that lived in .github/workflows/ci.yml. Token-based, not pattern-
+-- based: strings and comments do not produce false positives, and the
+-- handler-body checks only scan code inside subscribe(_, function(...) ... end)
+-- callbacks.
+--
+-- Usage:
+--   lua scripts/lint.lua lua/nvim-dapper
+-- Exits non-zero with a diagnostic line per violation:
+--   <path>:<line>: <rule>: <message>
+--
+-- Run with stock Lua 5.1+ (no nvim or busted required).
+
+local M = {}
+
+---------------------------------------------------------------------------
+-- 1. Tokenizer
+---------------------------------------------------------------------------
+
+local KEYWORDS = {}
+for _, kw in ipairs({
+  "and","break","do","else","elseif","end","false","for","function","goto",
+  "if","in","local","nil","not","or","repeat","return","then","true","until","while",
+}) do KEYWORDS[kw] = true end
+
+local function tokenize(src)
+  local tokens = {}
+  local i, n = 1, #src
+  local line = 1
+
+  local function add(kind, value)
+    tokens[#tokens + 1] = { kind = kind, value = value, line = line }
+  end
+
+  while i <= n do
+    local c = src:sub(i, i)
+
+    if c == " " or c == "\t" or c == "\r" then
+      i = i + 1
+
+    elseif c == "\n" then
+      line = line + 1
+      i = i + 1
+
+    -- long comment: --[==*[ ... ]==*]
+    elseif src:sub(i, i + 3) == "--[[" or src:sub(i, i + 4):match("^%-%-%[=") then
+      local _, e, equals = src:find("^%-%-%[(=*)%[", i)
+      if e then
+        local close = "%]" .. equals .. "%]"
+        local s2, e2 = src:find(close, e + 1)
+        if not s2 then i = n + 1
+        else
+          for j = i, e2 do if src:sub(j, j) == "\n" then line = line + 1 end end
+          i = e2 + 1
+        end
+      else
+        -- fall through to line-comment path
+        while i <= n and src:sub(i, i) ~= "\n" do i = i + 1 end
+      end
+
+    -- line comment
+    elseif c == "-" and src:sub(i + 1, i + 1) == "-" then
+      while i <= n and src:sub(i, i) ~= "\n" do i = i + 1 end
+
+    -- long string
+    elseif c == "[" and (src:sub(i + 1, i + 1) == "[" or src:sub(i + 1, i + 1) == "=") then
+      local _, e, equals = src:find("^%[(=*)%[", i)
+      if e then
+        local close = "%]" .. equals .. "%]"
+        local s2, e2 = src:find(close, e + 1)
+        if not s2 then i = n + 1
+        else
+          for j = i, e2 do if src:sub(j, j) == "\n" then line = line + 1 end end
+          add("string", "")
+          i = e2 + 1
+        end
+      else
+        add("punct", "[")
+        i = i + 1
+      end
+
+    -- short string
+    elseif c == '"' or c == "'" then
+      local quote = c
+      local j = i + 1
+      while j <= n do
+        local ch = src:sub(j, j)
+        if ch == "\\" then j = j + 2
+        elseif ch == quote then break
+        elseif ch == "\n" then line = line + 1; j = j + 1
+        else j = j + 1 end
+      end
+      add("string", "")
+      i = (j <= n) and (j + 1) or (n + 1)
+
+    -- number
+    elseif c:match("%d") or (c == "." and src:sub(i + 1, i + 1):match("%d")) then
+      local s, e = src:find("^[%w%.]+", i)
+      add("number", src:sub(s, e))
+      i = e + 1
+
+    -- identifier / keyword
+    elseif c:match("[%a_]") then
+      local s, e = src:find("^[%w_]+", i)
+      local word = src:sub(s, e)
+      if KEYWORDS[word] then add("kw", word) else add("id", word) end
+      i = e + 1
+
+    -- multi-char punctuation
+    else
+      local two = src:sub(i, i + 1)
+      if two == "==" or two == "~=" or two == "<=" or two == ">="
+         or two == ".." or two == "::" then
+        add("punct", two); i = i + 2
+      elseif src:sub(i, i + 2) == "..." then
+        add("punct", "..."); i = i + 3
+      else
+        add("punct", c); i = i + 1
+      end
+    end
+  end
+
+  return tokens
+end
+
+---------------------------------------------------------------------------
+-- 2. Helpers
+---------------------------------------------------------------------------
+
+-- Match a sequence of token kinds/values starting at index i.
+-- pattern: list of { kind = ..., value = ... } (value optional). Returns the
+-- index after the last matched token, or nil.
+local function match_seq(tokens, i, pattern)
+  for j, want in ipairs(pattern) do
+    local t = tokens[i + j - 1]
+    if not t then return nil end
+    if want.kind and t.kind ~= want.kind then return nil end
+    if want.value and t.value ~= want.value then return nil end
+  end
+  return i + #pattern
+end
+
+-- Pre-process the token stream to mark which `do` keywords are statement
+-- terminators (paired with a preceding for/while) vs. bare-block openers.
+local function classify_do_tokens(tokens)
+  local statement_do = {}  -- indices of `do` tokens that are NOT new openers
+  local pending = false    -- true while inside a for/while header
+  for i, t in ipairs(tokens) do
+    if t.kind == "kw" then
+      if t.value == "for" or t.value == "while" then
+        pending = true
+      elseif t.value == "do" and pending then
+        statement_do[i] = true
+        pending = false
+      elseif pending and (t.value == "end" or t.value == "then" or t.value == "function"
+                         or t.value == "if" or t.value == "repeat") then
+        -- header ended without finding do (shouldn't happen in valid Lua, but
+        -- be defensive).
+        pending = false
+      end
+    end
+  end
+  return statement_do
+end
+
+-- Find the matching `end` (or `until`) for the opener keyword at
+-- tokens[opener_idx]. Uses the statement_do classification to skip
+-- `for/while ... do` terminator do-keywords.
+local function find_block_end(tokens, statement_do, opener_idx)
+  local stack = {}
+  local opener = tokens[opener_idx]
+  if opener.value == "repeat" then
+    stack[#stack + 1] = "until"
+  else
+    stack[#stack + 1] = "end"
+  end
+  local i = opener_idx + 1
+  while tokens[i] do
+    local t = tokens[i]
+    if t.kind == "kw" then
+      if t.value == "function" or t.value == "if" then
+        stack[#stack + 1] = "end"
+      elseif t.value == "for" or t.value == "while" then
+        stack[#stack + 1] = "end"
+      elseif t.value == "do" then
+        if not statement_do[i] then
+          stack[#stack + 1] = "end"
+        end
+        -- else: it's the terminator for an outer for/while we already pushed.
+      elseif t.value == "repeat" then
+        stack[#stack + 1] = "until"
+      elseif t.value == "end" then
+        if stack[#stack] == "end" then stack[#stack] = nil end
+        if #stack == 0 then return i end
+      elseif t.value == "until" then
+        if stack[#stack] == "until" then stack[#stack] = nil end
+        if #stack == 0 then return i end
+      end
+    end
+    i = i + 1
+  end
+  return nil
+end
+
+---------------------------------------------------------------------------
+-- 3. Subscribe-callback discovery
+---------------------------------------------------------------------------
+
+-- Find all inline subscribe handler bodies in the token stream.
+-- Returns a list of { param = "<event-param-name>", start = i, finish = j }
+-- where [start, finish] spans the function body tokens (exclusive of the
+-- opening `function(<param>)` and closing `end`).
+--
+-- Recognised call shapes:
+--   <anything>.subscribe(<string>, function(<id>) ... end)
+--   subscribe(<string>, function(<id>) ... end)
+-- The leading receiver and the string literal arg are not strictly required;
+-- we trigger off the keyword pair "subscribe" "(" then locate a `function`
+-- token inside the argument list at depth 1, then track its body.
+local function find_subscribe_bodies(tokens)
+  local bodies = {}
+  local statement_do = classify_do_tokens(tokens)
+
+  for i, t in ipairs(tokens) do
+    if t.kind == "id" and t.value == "subscribe"
+       and tokens[i + 1] and tokens[i + 1].kind == "punct" and tokens[i + 1].value == "(" then
+      -- Walk the argument list until we find `function ( ID )` at paren depth 1.
+      local depth = 1
+      local j = i + 2
+      while tokens[j] and depth > 0 do
+        local tj = tokens[j]
+        if tj.kind == "punct" and tj.value == "(" then depth = depth + 1
+        elseif tj.kind == "punct" and tj.value == ")" then
+          depth = depth - 1
+          if depth == 0 then break end
+        elseif tj.kind == "kw" and tj.value == "function" and depth == 1 then
+          -- function ( ID )
+          local after = match_seq(tokens, j + 1, {
+            { kind = "punct", value = "(" },
+            { kind = "id" },
+            { kind = "punct", value = ")" },
+          })
+          if after then
+            local param = tokens[j + 2].value
+            local end_idx = find_block_end(tokens, statement_do, j)
+            if end_idx then
+              bodies[#bodies + 1] = {
+                param = param,
+                start = after,         -- first body token
+                finish = end_idx - 1,  -- last body token (before `end`)
+              }
+              j = end_idx  -- skip past
+            end
+          else
+            -- function with zero or multi-arg or no-paren: still scan body
+            -- but with no param binding (so param-name check finds nothing).
+            local end_idx = find_block_end(tokens, statement_do, j)
+            if end_idx then
+              bodies[#bodies + 1] = { param = nil, start = j + 1, finish = end_idx - 1 }
+              j = end_idx
+            end
+          end
+        end
+        j = j + 1
+      end
+    end
+  end
+
+  return bodies
+end
+
+---------------------------------------------------------------------------
+-- 4. Rules
+---------------------------------------------------------------------------
+
+local function rule_dap_isolation(tokens, in_session_module)
+  if in_session_module then return {} end
+  local violations = {}
+
+  for i, t in ipairs(tokens) do
+    if t.kind == "id" and t.value == "dap" then
+      local nxt = tokens[i + 1]
+      local nxt2 = tokens[i + 2]
+      if nxt and nxt.kind == "punct" and nxt.value == "."
+         and nxt2 and nxt2.kind == "id" then
+        if nxt2.value == "listeners" or nxt2.value == "session" then
+          violations[#violations + 1] = {
+            line = t.line,
+            rule = "dap-isolation",
+            msg = "dap." .. nxt2.value .. " is private to the session module",
+          }
+        end
+      end
+    end
+    -- require("dap").listeners / require("dap").session
+    if t.kind == "id" and t.value == "require" then
+      -- require ( "dap" ) . { listeners | session }
+      local pat = match_seq(tokens, i + 1, {
+        { kind = "punct", value = "(" },
+        { kind = "string" },
+        { kind = "punct", value = ")" },
+        { kind = "punct", value = "." },
+        { kind = "id" },
+      })
+      if pat then
+        local field = tokens[i + 5]
+        if field and (field.value == "listeners" or field.value == "session") then
+          violations[#violations + 1] = {
+            line = t.line,
+            rule = "dap-isolation",
+            msg = "require('dap')." .. field.value .. " is private to the session module",
+          }
+        end
+      end
+    end
+  end
+
+  return violations
+end
+
+local function rule_event_data(tokens, in_session_module, bodies)
+  -- Only enforced outside the session module: downstream code must not read
+  -- the .data escape-hatch field of an event parameter.
+  if in_session_module then return {} end
+  local violations = {}
+
+  for _, body in ipairs(bodies) do
+    local param = body.param
+    if param then
+      for i = body.start, body.finish do
+        local t = tokens[i]
+        if t and t.kind == "id" and t.value == param then
+          local dot = tokens[i + 1]
+          local field = tokens[i + 2]
+          if dot and dot.kind == "punct" and dot.value == "."
+             and field and field.kind == "id" and field.value == "data" then
+            violations[#violations + 1] = {
+              line = t.line,
+              rule = "event-data",
+              msg = "event." .. field.value
+                .. " is a raw nvim-dap escape hatch; promote needed fields to named event payload fields",
+            }
+          end
+        end
+      end
+    end
+  end
+
+  return violations
+end
+
+local function rule_blocking_handlers(tokens, bodies)
+  -- Forbid blocking primitives inside subscribe callback bodies. We deliberately
+  -- do NOT chase function calls — deep call-graph analysis is out of scope per
+  -- design D3. The rule catches inline blocking primitives only.
+  local violations = {}
+
+  local function check_range(start_i, finish_i)
+    local i = start_i
+    while i <= finish_i do
+      local t = tokens[i]
+      if t and t.kind == "id" then
+        -- vim.fn.system / vim.fn.systemlist
+        if t.value == "vim" then
+          local p1 = tokens[i + 1]
+          local id1 = tokens[i + 2]
+          local p2 = tokens[i + 3]
+          local id2 = tokens[i + 4]
+          if p1 and p1.value == "." and id1 and id1.value == "fn"
+             and p2 and p2.value == "." and id2
+             and (id2.value == "system" or id2.value == "systemlist") then
+            violations[#violations + 1] = {
+              line = t.line, rule = "blocking-handler",
+              msg = "vim.fn." .. id2.value .. " is blocking; not allowed inside a subscribe handler body",
+            }
+          elseif p1 and p1.value == "." and id1 and id1.value == "wait" then
+            -- vim.wait( <number-literal-that-is-not-zero> ...
+            local lp = tokens[i + 3]
+            local arg = tokens[i + 4]
+            if lp and lp.value == "(" and arg and arg.kind == "number" then
+              local v = tonumber(arg.value)
+              if v and v > 0 then
+                violations[#violations + 1] = {
+                  line = t.line, rule = "blocking-handler",
+                  msg = "vim.wait(>0) is blocking; not allowed inside a subscribe handler body",
+                }
+              end
+            end
+          end
+        elseif t.value == "io" then
+          local p1 = tokens[i + 1]
+          local id1 = tokens[i + 2]
+          if p1 and p1.value == "." and id1
+             and (id1.value == "read" or id1.value == "popen") then
+            violations[#violations + 1] = {
+              line = t.line, rule = "blocking-handler",
+              msg = "io." .. id1.value .. " is blocking; not allowed inside a subscribe handler body",
+            }
+          end
+        end
+      end
+      i = i + 1
+    end
+  end
+
+  for _, body in ipairs(bodies) do
+    check_range(body.start, body.finish)
+  end
+
+  return violations
+end
+
+---------------------------------------------------------------------------
+-- 5. Driver
+---------------------------------------------------------------------------
+
+local function read_file(path)
+  local f, err = io.open(path, "r")
+  if not f then return nil, err end
+  local s = f:read("*a")
+  f:close()
+  return s
+end
+
+local function walk_lua_files(root, out)
+  -- Use ls/find via io.popen since stock lua has no directory traversal.
+  local cmd = string.format("find %q -name '*.lua' -type f -print", root)
+  local p = io.popen(cmd, "r")
+  if not p then return end
+  for line in p:lines() do
+    out[#out + 1] = line
+  end
+  p:close()
+end
+
+local function is_session_module(path)
+  return path:find("/nvim%-dapper/session/") ~= nil
+end
+
+local function lint_file(path)
+  local src, err = read_file(path)
+  if not src then
+    io.stderr:write(string.format("cannot read %s: %s\n", path, tostring(err)))
+    return 1
+  end
+  local tokens = tokenize(src)
+  local bodies = find_subscribe_bodies(tokens)
+  local in_sess = is_session_module(path)
+
+  local all = {}
+  for _, v in ipairs(rule_dap_isolation(tokens, in_sess)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_event_data(tokens, in_sess, bodies)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_blocking_handlers(tokens, bodies)) do all[#all + 1] = v end
+
+  table.sort(all, function(a, b) return a.line < b.line end)
+  for _, v in ipairs(all) do
+    io.stderr:write(string.format("%s:%d: %s: %s\n", path, v.line, v.rule, v.msg))
+  end
+  return #all
+end
+
+function M.main(args)
+  local roots = {}
+  for _, a in ipairs(args) do roots[#roots + 1] = a end
+  if #roots == 0 then roots[1] = "lua" end
+
+  local files = {}
+  for _, r in ipairs(roots) do walk_lua_files(r, files) end
+  table.sort(files)
+
+  local total = 0
+  for _, f in ipairs(files) do
+    total = total + lint_file(f)
+  end
+
+  if total > 0 then
+    io.stderr:write(string.format("\n%d lint violation(s)\n", total))
+    os.exit(1)
+  end
+end
+
+-- Allow `lua scripts/lint.lua <root...>` invocation.
+if arg and arg[0] and arg[0]:match("lint%.lua$") then
+  M.main(arg)
+end
+
+return M

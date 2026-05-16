@@ -1,0 +1,53 @@
+-- LuaCATS type annotations only — no runtime code.
+
+---@alias dapper.SessionId string
+
+---@alias dapper.SessionEventKind
+---| "session_started"
+---| "session_terminated"
+---| "stopped"
+---| "continued"
+---| "thread_changed"
+---| "frame_changed"
+---| "focus_changed"
+---| "output"
+---| "adapter_failed"
+---| "attach_failed"
+
+---@class dapper.Frame
+---@field id integer
+---@field name string
+---@field source table|nil
+---@field line integer|nil
+---@field column integer|nil
+
+---@class dapper.Thread
+---@field id integer
+---@field name string
+---@field stopped boolean
+
+---@class dapper.SessionEvent
+---@field kind dapper.SessionEventKind
+---@field session_id dapper.SessionId
+---@field thread_id integer|nil
+---@field frame_id integer|nil
+---@field previous_session_id dapper.SessionId|nil
+---@field previous_thread_id integer|nil
+---@field reason string|nil
+---@field text string|nil
+---@field data table|nil   -- escape hatch; MUST NOT be read outside lua/nvim-dapper/session/
+
+---@class dapper.SessionEntry
+---@field session_id dapper.SessionId
+---@field focused_thread_id integer|nil     -- sticky focus; persists across continued
+---@field frame_id integer|nil              -- frame of the focused thread when stopped
+---@field last_frame_id_seen integer|nil    -- last frame id observed (for frame_changed dedup)
+---@field stopped_threads table<integer, boolean>  -- threads currently in stopped state
+---@field initialized boolean
+---@field terminated_paths table<string, boolean>  -- which termination events have arrived
+---@field exit_code integer|nil             -- adapter exit code from event_exited, if any
+---@field termination_timer any|nil         -- vim.defer_fn timer handle
+---@field init_timeout_timer any|nil        -- init-timeout timer handle
+---@field is_attach boolean                 -- true when session started via attach
+
+return {}

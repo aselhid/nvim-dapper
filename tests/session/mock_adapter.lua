@@ -1,0 +1,363 @@
+-- Mock nvim-dap adapter harness (D6 layer 1).
+--
+-- Constructs Session-shaped tables in memory and drives their listener tables
+-- synthetically, so unit tests run without spawning Node or nvim-dap.
+--
+-- Usage:
+--   local H = require("tests.session.mock_adapter")
+--   H.setup()         -- installs mock dap global and loads the manager
+--   H.start_session("s1")
+--   H.init_session("s1")
+--   H.stop_at("s1", 10, 1)   -- session s1, thread 10, frame 1
+--   local evs = H.recorded_events()
+--   H.reset()
+
+local M = {}
+
+-- ─── Stub dap global ─────────────────────────────────────────────────────────
+
+local mock_dap = nil
+
+local function make_mock_dap()
+  local d = {
+    listeners = {
+      before = {},
+      after  = {},
+    },
+  }
+  for _, side in ipairs({ "before", "after" }) do
+    for _, ev in ipairs({
+      "event_initialized", "event_stopped", "event_continued", "event_exited",
+      "event_terminated", "event_thread", "event_output",
+      "stackTrace", "disconnect", "attach", "launch",
+    }) do
+      d.listeners[side][ev] = {}
+    end
+  end
+  return d
+end
+
+-- ─── Session-shaped table constructor ────────────────────────────────────────
+
+-- Per-session state the harness tracks for coherent per-thread stopped maps.
+local session_objects = {}   -- id -> session-shaped table
+local session_thread_frames = {}  -- id -> { [thread_id] = frame_id }
+
+local function make_session(id)
+  return {
+    id            = id,
+    current_frame = nil,
+    stopped_thread_id = nil,
+    threads       = {},   -- [thread_id] -> { id, stopped }
+    -- Test helper: record DAP requests issued by the manager (should be zero).
+    _requests     = {},
+    request = function(self, command, args, cb)
+      table.insert(self._requests, { command = command, args = args })
+      if cb then cb(nil, {}) end
+    end,
+  }
+end
+
+-- ─── Event recorder ──────────────────────────────────────────────────────────
+
+local recorded = {}
+
+local function record(event)
+  table.insert(recorded, vim.deepcopy and vim.deepcopy(event) or event)
+end
+
+-- ─── Timer stub ──────────────────────────────────────────────────────────────
+-- Replace vim.defer_fn with a deterministic stub so termination-dedupe tests
+-- don't need real wall-clock waits.
+
+local deferred_timers = {}
+
+local function stub_defer_fn(fn, ms)
+  local handle = { fn = fn, ms = ms, cancelled = false }
+  -- Mirror uv_timer_t API so manager.cancel_timer can invoke :stop()/:close()
+  -- on the stub without distinguishing it from a real timer handle.
+  function handle:stop()  self.cancelled = true end
+  function handle:close() self.cancelled = true end
+  table.insert(deferred_timers, handle)
+  return handle
+end
+
+-- Flush all pending deferred timers (simulates time passing past their deadline).
+function M.flush_timers()
+  local pending = deferred_timers
+  deferred_timers = {}
+  for _, handle in ipairs(pending) do
+    if not handle.cancelled then
+      handle.fn()
+    end
+  end
+end
+
+-- Flush only timers whose ms delay is <= threshold_ms.
+function M.flush_timers_under(threshold_ms)
+  local remaining = {}
+  for _, handle in ipairs(deferred_timers) do
+    if not handle.cancelled and handle.ms <= threshold_ms then
+      handle.fn()
+    else
+      table.insert(remaining, handle)
+    end
+  end
+  deferred_timers = remaining
+end
+
+-- ─── Fire listener helpers ────────────────────────────────────────────────────
+
+local function fire(side, event_name, session_obj, body)
+  local tbl = mock_dap.listeners[side][event_name]
+  if not tbl then return end
+  for _, fn in pairs(tbl) do
+    fn(session_obj, body)
+  end
+end
+
+-- ─── Public harness API ───────────────────────────────────────────────────────
+
+---Set up: replace vim.defer_fn with stub, install mock dap, load manager.
+---Call once per test file (or once in a before_each with reset()).
+function M.setup()
+  mock_dap = make_mock_dap()
+
+  -- Inject into package.loaded so require("dap") returns our mock.
+  package.loaded["dap"] = mock_dap
+
+  -- Stub vim.defer_fn for deterministic timer tests.
+  if vim and vim.defer_fn then
+    M._original_defer_fn = vim.defer_fn
+    vim.defer_fn = stub_defer_fn
+  end
+
+  -- (Re)load the manager so it installs its listeners into mock_dap.
+  package.loaded["nvim-dapper.session.manager"] = nil
+  package.loaded["nvim-dapper.session.events"]  = nil
+  package.loaded["nvim-dapper.session.types"]   = nil
+  package.loaded["nvim-dapper.session"]         = nil
+
+  local manager = require("nvim-dapper.session.manager")
+  M._manager = manager
+
+  -- Subscribe a recorder so every dispatched event is captured.
+  manager.subscribe("__harness_recorder__", record)
+end
+
+---Tear down and restore globals.
+function M.teardown()
+  if M._original_defer_fn then
+    vim.defer_fn = M._original_defer_fn
+    M._original_defer_fn = nil
+  end
+  package.loaded["dap"] = nil
+  package.loaded["nvim-dapper.session.manager"] = nil
+  package.loaded["nvim-dapper.session.events"]  = nil
+  package.loaded["nvim-dapper.session.types"]   = nil
+  package.loaded["nvim-dapper.session"]         = nil
+end
+
+---Reset manager state and recorded events between tests.
+function M.reset()
+  if M._manager then
+    M._manager._reset()
+    M._manager.subscribe("__harness_recorder__", record)
+  end
+  recorded = {}
+  deferred_timers = {}
+  session_objects = {}
+  session_thread_frames = {}
+end
+
+---Return a copy of all recorded events.
+function M.recorded_events()
+  local copy = {}
+  for _, e in ipairs(recorded) do
+    table.insert(copy, e)
+  end
+  return copy
+end
+
+---Return recorded events whose kind matches.
+function M.events_of_kind(kind)
+  local out = {}
+  for _, e in ipairs(recorded) do
+    if e.kind == kind then table.insert(out, e) end
+  end
+  return out
+end
+
+---Return the count of DAP requests issued by the manager to the given session.
+function M.request_count(session_id)
+  local obj = session_objects[session_id]
+  return obj and #obj._requests or 0
+end
+
+-- ─── Session lifecycle helpers ────────────────────────────────────────────────
+
+---Register a new session and fire before.launch.
+---@param id string  session id
+---@param is_attach boolean|nil  true if attach-based
+function M.start_session(id, is_attach)
+  local obj = make_session(id)
+  session_objects[id] = obj
+  session_thread_frames[id] = {}
+
+  local side = is_attach and "attach" or "launch"
+  fire("before", side, obj, {})
+end
+
+---Fire after.event_initialized for session id.
+function M.init_session(id)
+  local obj = session_objects[id]
+  assert(obj, "start_session(id) must be called before init_session(id)")
+  fire("after", "event_initialized", obj, {})
+end
+
+---Simulate a thread stopping at a frame (sets current_frame then fires stopped).
+---@param id string
+---@param thread_id integer
+---@param frame_id integer
+---@param reason string|nil
+function M.stop_at(id, thread_id, frame_id, reason)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+
+  session_thread_frames[id] = session_thread_frames[id] or {}
+  session_thread_frames[id][thread_id] = frame_id
+
+  -- nvim-dap sets current_frame before after.event_stopped fires (in the
+  -- pinned version).  The harness mirrors this.
+  obj.current_frame      = { id = frame_id, name = "frame-" .. frame_id }
+  obj.stopped_thread_id  = thread_id
+  obj.threads[thread_id] = obj.threads[thread_id] or { id = thread_id, name = "T" .. thread_id }
+  obj.threads[thread_id].stopped = true
+
+  fire("after", "event_stopped", obj, {
+    threadId = thread_id,
+    reason   = reason or "breakpoint",
+  })
+end
+
+---Simulate a thread continuing.
+function M.continue(id, thread_id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+
+  if obj.threads[thread_id] then
+    obj.threads[thread_id].stopped = false
+  end
+  if obj.stopped_thread_id == thread_id then
+    obj.stopped_thread_id = nil
+    obj.current_frame = nil
+  end
+
+  fire("after", "event_continued", obj, {
+    threadId = thread_id,
+    allThreadsContinued = false,
+  })
+end
+
+---Simulate all threads continuing.
+function M.continue_all(id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+
+  for _, t in pairs(obj.threads) do t.stopped = false end
+  obj.stopped_thread_id = nil
+  obj.current_frame = nil
+
+  fire("after", "event_continued", obj, {
+    threadId = 0,
+    allThreadsContinued = true,
+  })
+end
+
+---Simulate event_thread reason="started".
+function M.thread_started(id, thread_id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  obj.threads[thread_id] = { id = thread_id, name = "T" .. thread_id, stopped = false }
+  fire("after", "event_thread", obj, { threadId = thread_id, reason = "started" })
+end
+
+---Simulate event_thread reason="exited".
+function M.thread_exited(id, thread_id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  if obj.threads[thread_id] then
+    obj.threads[thread_id].stopped = false
+  end
+  fire("after", "event_thread", obj, { threadId = thread_id, reason = "exited" })
+end
+
+---Simulate dap.up / dap.down: mutate current_frame then fire after.stackTrace.
+function M.move_frame(id, new_frame_id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  obj.current_frame = { id = new_frame_id, name = "frame-" .. new_frame_id }
+  fire("after", "stackTrace", obj, {})
+end
+
+---Simulate after.stackTrace without changing current_frame (no-op frame check).
+function M.stacktrace_noop(id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "stackTrace", obj, {})
+end
+
+---Simulate event_exited.
+function M.exit(id, exit_code)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "event_exited", obj, { exitCode = exit_code or 0 })
+end
+
+---Simulate event_terminated.
+function M.terminate(id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "event_terminated", obj, {})
+end
+
+---Simulate disconnect.
+function M.disconnect(id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "disconnect", obj, {})
+end
+
+---Simulate output event.
+function M.output(id, category, text)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "event_output", obj, { category = category, output = text })
+end
+
+---Simulate adapter spawn failure (fires init_timeout path immediately).
+---The harness short-circuits: marks session as non-initialised and flushes timer.
+function M.adapter_spawn_fail(id, text)
+  -- Record a pending session that never initialises, then flush timers.
+  M.start_session(id, false)
+  -- Override the init_timeout_timer to fire immediately.
+  M.flush_timers()
+end
+
+---Simulate attach response with error.
+function M.attach_error_response(id, text)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "attach", obj, { error = { message = text } })
+end
+
+---Simulate a child session started via startDebugging.
+---@param parent_id string
+---@param child_id string
+function M.start_child_session(parent_id, child_id)
+  -- Child sessions appear as a new before.launch + after.event_initialized.
+  M.start_session(child_id, false)
+  M.init_session(child_id)
+end
+
+return M
