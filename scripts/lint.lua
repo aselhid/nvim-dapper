@@ -411,6 +411,68 @@ local function rule_blocking_handlers(tokens, bodies)
   return violations
 end
 
+local function rule_namespace_isolation(tokens, in_pool_module)
+  -- Project rule §3.5: nvim_create_namespace must only be called from the
+  -- extmark_pool module. A grep is sufficient — the API is a single
+  -- identifier-shaped name with no overload to disambiguate.
+  if in_pool_module then return {} end
+  local violations = {}
+  for _, t in ipairs(tokens) do
+    if t.kind == "id" and t.value == "nvim_create_namespace" then
+      violations[#violations + 1] = {
+        line = t.line,
+        rule = "namespace-isolation",
+        msg = "nvim_create_namespace is private to lua/nvim-dapper/extmark_pool/; allocate via pool.concern/pool.instance",
+      }
+    end
+  end
+  return violations
+end
+
+-- Textual scan: capture `require("X")` targets in a file and flag forbidden
+-- ones inside the pool module. Token kind "string" elides content, so a
+-- pattern-based second pass over the source is the simplest path.
+local function rule_extmark_pool_imports(src, in_pool_module)
+  if not in_pool_module then return {} end
+  local violations = {}
+  local FORBIDDEN_EXACT = {
+    ["dap"] = true,
+    ["nvim-dapper.session"] = true,
+  }
+  local FORBIDDEN_PREFIX = {
+    "nvim%-dapper%.session%.",
+    "nvim%-dapper%.ai",      -- any AI module
+    "nvim%-dapper%..*%.ai",  -- nested AI modules
+  }
+  local line = 1
+  local prev = 1
+  local i = 1
+  while true do
+    local s, e, _q, mod = src:find("require%s*%(?%s*([\"'])([^\"']+)%1%)?", i)
+    if not s then break end
+    -- count newlines from prev to s.
+    for j = prev, s - 1 do
+      if src:sub(j, j) == "\n" then line = line + 1 end
+    end
+    prev = s
+    local bad = FORBIDDEN_EXACT[mod] or false
+    if not bad then
+      for _, pat in ipairs(FORBIDDEN_PREFIX) do
+        if mod:match("^" .. pat) then bad = true; break end
+      end
+    end
+    if bad then
+      violations[#violations + 1] = {
+        line = line,
+        rule = "extmark-pool-imports",
+        msg = "extmark_pool must not require(" .. mod .. "); only vim.* and the pool itself are allowed",
+      }
+    end
+    i = e + 1
+  end
+  return violations
+end
+
 ---------------------------------------------------------------------------
 -- 5. Driver
 ---------------------------------------------------------------------------
@@ -438,6 +500,10 @@ local function is_session_module(path)
   return path:find("/nvim%-dapper/session/") ~= nil
 end
 
+local function is_extmark_pool_module(path)
+  return path:find("/nvim%-dapper/extmark_pool/") ~= nil
+end
+
 local function lint_file(path)
   local src, err = read_file(path)
   if not src then
@@ -447,11 +513,14 @@ local function lint_file(path)
   local tokens = tokenize(src)
   local bodies = find_subscribe_bodies(tokens)
   local in_sess = is_session_module(path)
+  local in_pool = is_extmark_pool_module(path)
 
   local all = {}
   for _, v in ipairs(rule_dap_isolation(tokens, in_sess)) do all[#all + 1] = v end
   for _, v in ipairs(rule_event_data(tokens, in_sess, bodies)) do all[#all + 1] = v end
   for _, v in ipairs(rule_blocking_handlers(tokens, bodies)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_namespace_isolation(tokens, in_pool)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_extmark_pool_imports(src, in_pool)) do all[#all + 1] = v end
 
   table.sort(all, function(a, b) return a.line < b.line end)
   for _, v in ipairs(all) do

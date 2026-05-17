@@ -68,6 +68,51 @@ Each Phase 1 view proposal (`add-main-panel`, etc.) must:
 
 See `docs/session-manager.md` for the full public API and a worked example.
 
+## Namespace Discipline
+
+Project rule §3.5: all extmark namespaces in nvim-dapper are allocated
+through `lua/nvim-dapper/extmark_pool/`. Direct calls to
+`vim.api.nvim_create_namespace` from anywhere else are forbidden so that
+bulk cleanup operations stay O(tracked buffers), not O(all buffers).
+
+Two CI lint jobs enforce the boundary:
+
+### 1. `namespace-isolation`
+
+No file under `lua/nvim-dapper/` **outside** `lua/nvim-dapper/extmark_pool/`
+may reference `nvim_create_namespace`. Use `pool.concern(name)` for
+plugin-lifetime namespaces and `pool.instance(name, owner_id)` for
+namespaces bound to an owner lifecycle.
+
+**Why:** without a central allocator, each view would call
+`nvim_create_namespace` ad-hoc, bulk cleanup would need to scan every
+tracked buffer, and the §3.5 rule would be unenforceable in review.
+
+### 2. `extmark-pool-imports`
+
+Files under `lua/nvim-dapper/extmark_pool/` may not `require` `dap`, the
+session manager, or any AI module. The pool's only runtime dependency is
+`vim.api`.
+
+**Why:** coupling the pool to any of those would re-introduce the same
+scanning problem at a different layer, and would prevent reuse of the
+pool from infrastructure that runs before the session manager initialises.
+
+### Phase 1 View Rules
+
+Each Phase 1 view that writes extmarks must:
+
+1. Allocate via `pool.concern(name)` or `pool.instance(name, owner_id)`.
+2. Prefer `pool.set_extmark(ns, buf, line, col, opts)` for single-mark
+   writes; use `pool.track(ns, buf)` + raw `nvim_buf_set_extmark` only
+   when fine-grained control is required.
+3. Clear via `pool.clear(name)` / `pool.clear_in_buffer(name, buf)` for
+   concern-scoped namespaces, or `pool.retire(owner_id)` for instance
+   namespaces. Never call `nvim_buf_clear_namespace` against a pool-owned
+   id directly — going through the pool keeps the tracked set consistent.
+
+See [`docs/extmark-pool.md`](extmark-pool.md) for the full API.
+
 ## Reserved Future Hook
 
 A forthcoming Phase 1 stack/threads view will need user-driven thread

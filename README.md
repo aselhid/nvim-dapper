@@ -4,7 +4,7 @@ A debugging environment for Neovim, built on top of `nvim-dap`, targeting
 JavaScript/TypeScript first via `vscode-js-debug`, with optional LLM-assisted
 investigation as a layered feature.
 
-> **Status:** Phase 1 in progress — session manager landed.
+> **Status:** Phase 1 in progress — session manager and extmark namespace pool landed.
 
 ## Requirements
 
@@ -37,6 +37,16 @@ single source of truth for live nvim-dap session state:
 
 See [`docs/session-manager.md`](docs/session-manager.md) for the full API,
 event payload shape, and the thread focus model.
+
+## Extmark Namespace Pool
+
+`lua/nvim-dapper/extmark_pool/` is the sole allocator of
+`vim.api.nvim_create_namespace` in the plugin. It distinguishes
+**concern-scoped** (plugin-lifetime) namespaces from **instance-scoped**
+(owner-lifecycle) namespaces, tracks which buffers have received marks
+under each namespace, and bulk-clears O(tracked buffers) instead of
+scanning every buffer. See [`docs/extmark-pool.md`](docs/extmark-pool.md)
+for the API and the rules a Phase 1 view must follow.
 
 ### Usage
 
@@ -71,10 +81,19 @@ See [`docs/contributing.md`](docs/contributing.md) for details.
 ## Running Tests
 
 ```sh
+# Static lint (dap-isolation, event-data, blocking-handler,
+# namespace-isolation, extmark-pool-imports)
+nvim -l scripts/lint.lua lua
+
 # Unit tests (no adapter required)
 nvim --headless \
   -u tests/minimal_init.lua \
   -c "lua require('plenary.test_harness').test_directory('tests/session/', { sequential = true })" \
+  -c "qa!"
+
+nvim --headless \
+  -u tests/minimal_init.lua \
+  -c "lua require('plenary.test_harness').test_directory('tests/extmark_pool/', { sequential = true })" \
   -c "qa!"
 
 # Smoke test (requires vscode-js-debug)
