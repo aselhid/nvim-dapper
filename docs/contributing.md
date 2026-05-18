@@ -113,6 +113,71 @@ Each Phase 1 view that writes extmarks must:
 
 See [`docs/extmark-pool.md`](extmark-pool.md) for the full API.
 
+## View Author Contract
+
+Phase 1 views (variables, stack, breakpoints, watches, REPL, output) and
+any future view that lives inside the main panel must follow these
+boundary rules. They are CI-enforced by `scripts/lint.lua`.
+
+### 1. Register through the panel; never own windows or buffers
+
+A view exists by calling `panel.register_view(spec)`. The panel owns the
+single Neovim window and the per-view scratch buffer; views must not
+call `vim.api.nvim_open_win`, `vim.api.nvim_create_buf`,
+`vim.api.nvim_win_set_buf`, `:split`, or `:vsplit` from any file under
+`lua/nvim-dapper/**/*.lua` outside `lua/nvim-dapper/panel/`. The
+`window-ownership` lint enforces this and may be opted out per file with
+a top-of-file `-- @allow-window-api` magic comment when a view legitimately
+needs an auxiliary popover buffer.
+
+**Why:** every view that hand-rolled its own window would re-invent
+placement, focus, and switching logic — and the multi-pane future would
+have to retrofit each one. Centralising window ownership in the panel
+makes view-switching `nvim_win_set_buf` and keeps the panel-frame
+contract spelled out in one place.
+
+### 2. Observe session state through the session manager
+
+Views must not `require("dap")` or `require("dap.listeners")` or call
+`dap.session()` directly. Inside the panel itself, the `panel-no-dap`
+lint reinforces this for `lua/nvim-dapper/panel/main/`; everywhere else
+the existing `dap-isolation` lint covers it. The supported path is the
+panel's `on_session_event(buf, event, ctx)` callback, which fans out
+every session-manager event into mounted views.
+
+Views that need lifecycle work *regardless of activation* (i.e. work
+that must happen even when the view has never been opened) should
+subscribe to `nvim-dapper.session` directly under a distinct
+`subscriber_id` — but this is a strong code smell, since it defeats the
+mount-on-first-focus laziness invariant. Question whether the work
+genuinely needs to happen before the user has even looked at the view.
+
+### 3. Allocate extmark namespaces through the pool
+
+Views must not call `vim.api.nvim_create_namespace`. Use
+`pool.concern("<view-id>-<purpose>")` or
+`pool.instance("<name>", "<owner_id>")` from
+`nvim-dapper.extmark_pool`. The `namespace-isolation` lint enforces this.
+
+### 4. Lifecycle callbacks must not block
+
+`on_mount`, `on_focus`, `on_blur`, `render`, and `on_session_event` all
+run synchronously on the Neovim main thread. Do not call blocking
+primitives (`vim.fn.system`, `io.read`, `io.popen`, `vim.wait` with a
+non-zero timeout) from any function reachable from these callbacks. The
+session-manager blocking-handler lint is being extended to cover view
+callback bodies with the first view proposal that introduces production
+`register_view` call sites; until then the convention is documented but
+not lint-enforced.
+
+### 5. Reserved subscriber id
+
+The main panel reserves `subscriber_id = "main-panel"` on the session
+manager. No other module — including hypothetical future panels such as
+an investigation panel — may subscribe, unsubscribe, or otherwise
+reference `"main-panel"` as a subscriber id. Future panels choose
+distinct ids (e.g. `"investigation-panel"`).
+
 ## Reserved Future Hook
 
 A forthcoming Phase 1 stack/threads view will need user-driven thread

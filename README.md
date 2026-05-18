@@ -4,7 +4,7 @@ A debugging environment for Neovim, built on top of `nvim-dap`, targeting
 JavaScript/TypeScript first via `vscode-js-debug`, with optional LLM-assisted
 investigation as a layered feature.
 
-> **Status:** Phase 1 in progress — session manager and extmark namespace pool landed.
+> **Status:** Phase 1 in progress — session manager, extmark namespace pool, and main panel frame landed.
 
 ## Requirements
 
@@ -37,6 +37,18 @@ single source of truth for live nvim-dap session state:
 
 See [`docs/session-manager.md`](docs/session-manager.md) for the full API,
 event payload shape, and the thread focus model.
+
+## Main Panel
+
+`lua/nvim-dapper/panel/main/` owns the single Neovim window that every
+Phase 1 view (variables, stack, breakpoints, watches, REPL, output) will
+register into via `panel.register_view(spec)`. Views never create their
+own windows or scratch buffers — that constraint is CI-enforced. See
+[`docs/main-panel.md`](docs/main-panel.md) for the registration API, the
+mount-on-first-focus lifecycle, the `on_session_event` re-dispatch
+contract, the four user-facing commands (`:DebugPanel`,
+`:DebugPanelToggle`, `:DebugPanelClose`, `:DebugView`), and the winbar
+highlight groups.
 
 ## Extmark Namespace Pool
 
@@ -82,7 +94,7 @@ See [`docs/contributing.md`](docs/contributing.md) for details.
 
 ```sh
 # Static lint (dap-isolation, event-data, blocking-handler,
-# namespace-isolation, extmark-pool-imports)
+# namespace-isolation, extmark-pool-imports, window-ownership, panel-no-dap)
 nvim -l scripts/lint.lua lua
 
 # Unit tests (no adapter required)
@@ -94,6 +106,11 @@ nvim --headless \
 nvim --headless \
   -u tests/minimal_init.lua \
   -c "lua require('plenary.test_harness').test_directory('tests/extmark_pool/', { sequential = true })" \
+  -c "qa!"
+
+nvim --headless \
+  -u tests/minimal_init.lua \
+  -c "lua require('plenary.test_harness').test_directory('tests/panel/main/', { sequential = true })" \
   -c "qa!"
 
 # Smoke test (requires vscode-js-debug)

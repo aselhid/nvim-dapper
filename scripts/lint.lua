@@ -473,6 +473,97 @@ local function rule_extmark_pool_imports(src, in_pool_module)
   return violations
 end
 
+-- Task 13.1: window/buffer-creation primitives are panel-owned. Reject calls
+-- to `nvim_open_win`, `nvim_create_buf`, `nvim_win_set_buf`, and the split
+-- commands `:split` / `:vsplit` from any Lua file under `lua/nvim-dapper/**/*.lua`
+-- outside `lua/nvim-dapper/panel/`. A file may opt out by beginning with a
+-- top-of-file `-- @allow-window-api` magic comment.
+local function rule_window_ownership(src, tokens, in_panel_module)
+  if in_panel_module then return {} end
+  -- Magic-comment opt-out: must appear on one of the first three non-empty lines.
+  local head_lines = 0
+  local saw_optout = false
+  for line in src:gmatch("[^\n]*") do
+    if line:match("^%s*$") then
+      -- ignore blank
+    else
+      head_lines = head_lines + 1
+      if line:find("@allow%-window%-api", 1) then saw_optout = true end
+      if head_lines >= 3 then break end
+    end
+  end
+  if saw_optout then return {} end
+
+  local violations = {}
+  local FORBIDDEN_IDS = {
+    nvim_open_win    = true,
+    nvim_create_buf  = true,
+    nvim_win_set_buf = true,
+  }
+  for _, t in ipairs(tokens) do
+    if t.kind == "id" and FORBIDDEN_IDS[t.value] then
+      violations[#violations + 1] = {
+        line = t.line,
+        rule = "window-ownership",
+        msg  = t.value .. " is panel-owned; views must register via panel.register_view rather than create windows or scratch buffers directly",
+      }
+    end
+  end
+  -- Split commands: scan source textually for vim.cmd("split") / vim.cmd("vsplit")
+  -- / vim.cmd[[botright split]] etc. Token kind "string" elides content, so we
+  -- do a second pass over the source. Match `vim.cmd` followed by an opener
+  -- (paren or string-literal bracket) and look at the captured payload.
+  local line = 1
+  local idx = 1
+  while true do
+    local s, e = src:find("vim%.cmd%s*[(%[]", idx)
+    if not s then break end
+    for j = idx, s - 1 do
+      if src:sub(j, j) == "\n" then line = line + 1 end
+    end
+    -- Look ahead for the payload string up to closing paren/bracket.
+    local payload = src:sub(e, e + 200)
+    if payload:match("[\"'%[][^\"'%]]-%f[%w]v?split%f[%W]") then
+      violations[#violations + 1] = {
+        line = line,
+        rule = "window-ownership",
+        msg  = "vim.cmd split/vsplit is panel-owned; views must register via panel.register_view",
+      }
+    end
+    idx = e + 1
+  end
+  return violations
+end
+
+-- Task 13.2: the main panel must observe DAP state through the session
+-- manager only. Reject `require("dap")`, `require("dap.listeners")`, and
+-- `require("dap").session()` (or .session field access) from any file under
+-- `lua/nvim-dapper/panel/main/`.
+local function rule_panel_no_dap(src, in_panel_main)
+  if not in_panel_main then return {} end
+  local violations = {}
+  local line = 1
+  local prev = 1
+  local i = 1
+  while true do
+    local s, e, _q, mod = src:find("require%s*%(?%s*([\"'])([^\"']+)%1%)?", i)
+    if not s then break end
+    for j = prev, s - 1 do
+      if src:sub(j, j) == "\n" then line = line + 1 end
+    end
+    prev = s
+    if mod == "dap" or mod:match("^dap%.") then
+      violations[#violations + 1] = {
+        line = line,
+        rule = "panel-no-dap",
+        msg  = "panel/main must not require(" .. mod .. "); session state goes through nvim-dapper.session",
+      }
+    end
+    i = e + 1
+  end
+  return violations
+end
+
 ---------------------------------------------------------------------------
 -- 5. Driver
 ---------------------------------------------------------------------------
@@ -504,6 +595,20 @@ local function is_extmark_pool_module(path)
   return path:find("/nvim%-dapper/extmark_pool/") ~= nil
 end
 
+-- Task 13.1 scope: `lua/nvim-dapper/**/*.lua`. The window-ownership rule
+-- exempts files under `lua/nvim-dapper/panel/`.
+local function is_panel_module(path)
+  return path:find("/nvim%-dapper/panel/") ~= nil
+end
+
+local function is_panel_main_module(path)
+  return path:find("/nvim%-dapper/panel/main/") ~= nil
+end
+
+local function is_nvim_dapper_lua(path)
+  return path:find("/lua/nvim%-dapper/") ~= nil
+end
+
 local function lint_file(path)
   local src, err = read_file(path)
   if not src then
@@ -521,6 +626,11 @@ local function lint_file(path)
   for _, v in ipairs(rule_blocking_handlers(tokens, bodies)) do all[#all + 1] = v end
   for _, v in ipairs(rule_namespace_isolation(tokens, in_pool)) do all[#all + 1] = v end
   for _, v in ipairs(rule_extmark_pool_imports(src, in_pool)) do all[#all + 1] = v end
+  if is_nvim_dapper_lua(path) then
+    local in_panel = is_panel_module(path)
+    for _, v in ipairs(rule_window_ownership(src, tokens, in_panel)) do all[#all + 1] = v end
+  end
+  for _, v in ipairs(rule_panel_no_dap(src, is_panel_main_module(path))) do all[#all + 1] = v end
 
   table.sort(all, function(a, b) return a.line < b.line end)
   for _, v in ipairs(all) do
