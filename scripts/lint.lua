@@ -274,9 +274,21 @@ end
 -- 4. Rules
 ---------------------------------------------------------------------------
 
-local function rule_dap_isolation(tokens, in_session_module)
+local function rule_dap_isolation(tokens, in_session_module, in_view_module)
   if in_session_module then return {} end
   local violations = {}
+
+  -- Helper: does the token sequence starting at index k match the narrow
+  -- `().request(` continuation that views are allowed to use after
+  -- `require("dap").session`? i.e. tokens are `(` `)` `:` `request` `(`.
+  local function is_request_call_continuation(k)
+    local t1, t2, t3, t4, t5 = tokens[k], tokens[k + 1], tokens[k + 2], tokens[k + 3], tokens[k + 4]
+    return t1 and t1.kind == "punct" and t1.value == "("
+       and t2 and t2.kind == "punct" and t2.value == ")"
+       and t3 and t3.kind == "punct" and t3.value == ":"
+       and t4 and t4.kind == "id"    and t4.value == "request"
+       and t5 and t5.kind == "punct" and t5.value == "("
+  end
 
   for i, t in ipairs(tokens) do
     if t.kind == "id" and t.value == "dap" then
@@ -306,11 +318,26 @@ local function rule_dap_isolation(tokens, in_session_module)
       if pat then
         local field = tokens[i + 5]
         if field and (field.value == "listeners" or field.value == "session") then
-          violations[#violations + 1] = {
-            line = t.line,
-            rule = "dap-isolation",
-            msg = "require('dap')." .. field.value .. " is private to the session module",
-          }
+          -- Narrow allowance for views (modified `dap-session-manager` spec):
+          -- `require("dap").session():request(<expr>, <expr>, <expr>)` is the
+          -- ONE shape view files may use. Any other field access on
+          -- `require("dap").session()` or use of `require("dap").listeners`
+          -- from a view file remains rejected.
+          local allowed = false
+          if in_view_module and field.value == "session"
+             and is_request_call_continuation(i + 6) then
+            allowed = true
+          end
+          if not allowed then
+            violations[#violations + 1] = {
+              line = t.line,
+              rule = "dap-isolation",
+              msg = "require('dap')." .. field.value .. " is private to the session module"
+                .. (in_view_module
+                    and " (views may only use require('dap').session():request(...))"
+                    or ""),
+            }
+          end
         end
       end
     end
@@ -535,6 +562,96 @@ local function rule_window_ownership(src, tokens, in_panel_module)
   return violations
 end
 
+-- View-files-may-not-alias-dap rule. Token-stream rule_dap_isolation catches
+-- `dap.session` / `dap.listeners` and `require("dap").session/.listeners`
+-- (with a narrow allowance for the exact `require("dap").session():request(...)`
+-- chain), but the tokenizer elides string contents so it can't see what
+-- module is being required when bound to a local. Without this rule,
+-- `local d = require("dap"); d.session():request(...)` passes silently
+-- because `d.session` doesn't trigger the literal-`dap.session` check.
+--
+-- In view files, the only permitted shape is the literal chain. Storing
+-- `require("dap")` in a local — under any name — opens the door for that
+-- local to be reached for any field. Forbid the binding outright.
+local function rule_view_no_dap_alias(src, in_view_module)
+  if not in_view_module then return {} end
+  local violations = {}
+  local line = 1
+  local prev = 1
+  local i = 1
+  while true do
+    -- Match: local <id> = require ( "dap" )  (with optional spaces, both quote styles)
+    local s, e, ident = src:find(
+      "local%s+([%w_]+)%s*=%s*require%s*%(%s*[\"'](dap)[\"']%s*%)",
+      i
+    )
+    if not s then break end
+    for j = prev, s - 1 do
+      if src:sub(j, j) == "\n" then line = line + 1 end
+    end
+    prev = s
+    violations[#violations + 1] = {
+      line = line,
+      rule = "dap-isolation",
+      msg = "views may not alias require('dap') to a local ('" .. ident ..
+            "'); the only allowed shape is require('dap').session():request(...)",
+    }
+    i = e + 1
+  end
+  return violations
+end
+
+-- View-no-keymaps rule (add-variables-view spec): keybinds are owned by
+-- `add-debugger-keybinds`. Reject `vim.keymap.set`,
+-- `vim.api.nvim_buf_set_keymap`, `vim.api.nvim_set_keymap`, and `:map`-family
+-- commands from any file under `lua/nvim-dapper/views/`.
+local function rule_view_no_keymaps(src, tokens, in_view_module)
+  if not in_view_module then return {} end
+  local violations = {}
+  for i, t in ipairs(tokens) do
+    if t.kind == "id" and t.value == "vim" then
+      local p1 = tokens[i + 1]
+      local id1 = tokens[i + 2]
+      local p2 = tokens[i + 3]
+      local id2 = tokens[i + 4]
+      if p1 and p1.value == "." and id1 and id1.value == "keymap"
+         and p2 and p2.value == "." and id2 and id2.value == "set" then
+        violations[#violations + 1] = {
+          line = t.line, rule = "view-no-keymaps",
+          msg = "vim.keymap.set is owned by add-debugger-keybinds; views must publish named actions instead",
+        }
+      end
+    end
+    if t.kind == "id"
+       and (t.value == "nvim_buf_set_keymap" or t.value == "nvim_set_keymap") then
+      violations[#violations + 1] = {
+        line = t.line, rule = "view-no-keymaps",
+        msg = t.value .. " is owned by add-debugger-keybinds; views must publish named actions instead",
+      }
+    end
+  end
+  -- :map-family commands inside vim.cmd("…")
+  local line = 1
+  local idx = 1
+  while true do
+    local s, e = src:find("vim%.cmd%s*[(%[]", idx)
+    if not s then break end
+    for j = idx, s - 1 do
+      if src:sub(j, j) == "\n" then line = line + 1 end
+    end
+    local payload = src:sub(e, e + 200)
+    if payload:match("[\"'%[]%s*[invocxstl]?n?o?r?e?map%f[%W]")
+       or payload:match("[\"'%[]%s*map%f[%W]") then
+      violations[#violations + 1] = {
+        line = line, rule = "view-no-keymaps",
+        msg = "vim.cmd :map-family commands are owned by add-debugger-keybinds; views must publish named actions instead",
+      }
+    end
+    idx = e + 1
+  end
+  return violations
+end
+
 -- Task 13.2: the main panel must observe DAP state through the session
 -- manager only. Reject `require("dap")`, `require("dap.listeners")`, and
 -- `require("dap").session()` (or .session field access) from any file under
@@ -605,6 +722,10 @@ local function is_panel_main_module(path)
   return path:find("/nvim%-dapper/panel/main/") ~= nil
 end
 
+local function is_view_module(path)
+  return path:find("/nvim%-dapper/views/") ~= nil
+end
+
 local function is_nvim_dapper_lua(path)
   return path:find("/lua/nvim%-dapper/") ~= nil
 end
@@ -621,7 +742,7 @@ local function lint_file(path)
   local in_pool = is_extmark_pool_module(path)
 
   local all = {}
-  for _, v in ipairs(rule_dap_isolation(tokens, in_sess)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_dap_isolation(tokens, in_sess, is_view_module(path))) do all[#all + 1] = v end
   for _, v in ipairs(rule_event_data(tokens, in_sess, bodies)) do all[#all + 1] = v end
   for _, v in ipairs(rule_blocking_handlers(tokens, bodies)) do all[#all + 1] = v end
   for _, v in ipairs(rule_namespace_isolation(tokens, in_pool)) do all[#all + 1] = v end
@@ -631,6 +752,8 @@ local function lint_file(path)
     for _, v in ipairs(rule_window_ownership(src, tokens, in_panel)) do all[#all + 1] = v end
   end
   for _, v in ipairs(rule_panel_no_dap(src, is_panel_main_module(path))) do all[#all + 1] = v end
+  for _, v in ipairs(rule_view_no_keymaps(src, tokens, is_view_module(path))) do all[#all + 1] = v end
+  for _, v in ipairs(rule_view_no_dap_alias(src, is_view_module(path))) do all[#all + 1] = v end
 
   table.sort(all, function(a, b) return a.line < b.line end)
   for _, v in ipairs(all) do

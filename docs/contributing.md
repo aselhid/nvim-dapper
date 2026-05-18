@@ -178,6 +178,36 @@ an investigation panel — may subscribe, unsubscribe, or otherwise
 reference `"main-panel"` as a subscriber id. Future panels choose
 distinct ids (e.g. `"investigation-panel"`).
 
+## Reserved view identifiers
+
+The following identifiers are reserved by the variables view
+(`add-variables-view`) and MUST NOT be reused by other modules:
+
+- Session-manager subscriber id: `"variables-view"`.
+- Extmark-pool concern name: `"variables-view"`.
+- Filetype: `dapper-variables` (set by the panel from the view id).
+- Named actions published by the variables view module:
+  `expand`, `collapse`, `expand-all-children`, `collapse-all-children`,
+  `jump-to-source`, `retry`, `load-more`. The first six are *conventions*
+  exposed via `nvim-dapper.views.variables.conventions.actions` and reused
+  by sibling Group A views; `load-more` is view-local.
+
+The DAP-isolation lint is narrowed so that files under
+`lua/nvim-dapper/views/` MAY use the exact call shape
+`require("dap").session():request(<command>, <args>, <cb>)` to issue DAP
+requests for the data they render. Any other access to
+`require("dap").session()` from a view file (storing it in a local,
+reading a field, calling any method other than `:request`) remains
+rejected, as does any reference to `dap.listeners` anywhere outside
+`lua/nvim-dapper/session/`.
+
+Keybinds for view actions are owned by `add-debugger-keybinds`. Files
+under `lua/nvim-dapper/views/` MUST NOT call `vim.keymap.set`,
+`vim.api.nvim_buf_set_keymap`, `vim.api.nvim_set_keymap`, or any
+`:map`-family ex-command. The `view-no-keymaps` lint enforces this. Views
+publish behaviour through the named-action surface
+(`view.action(name, handler)` / `view.dispatch(name, ctx)`) instead.
+
 ## Reserved Future Hook
 
 A forthcoming Phase 1 stack/threads view will need user-driven thread
