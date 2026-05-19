@@ -208,6 +208,20 @@ under `lua/nvim-dapper/views/` MUST NOT call `vim.keymap.set`,
 publish behaviour through the named-action surface
 (`view.action(name, handler)` / `view.dispatch(name, ctx)`) instead.
 
+### §3.4 enforcement (canonical example for sibling Group A views)
+
+The variables view ships a full request-count integration test at
+`tests/views/variables/integration_spec.lua` (§13.1). It drives the
+view through `session_started` → `stopped` (mixed normal / expensive /
+lazy / object children) → expand → page → `frame_changed` → expand →
+`continued` → `terminated`, and asserts the cumulative `scopes` /
+`variables` request count at every milestone. Sibling Group A views
+(stack, breakpoints, watches) SHOULD ship an analogous spec — the
+same harness (`tests/helpers/dap_stub.lua` + the mock session adapter)
+makes it cheap to add. Treat the integration spec as load-bearing: a
+regression there means a view started enumerating data the user
+didn't ask for.
+
 ## Reserved Future Hook
 
 A forthcoming Phase 1 stack/threads view will need user-driven thread

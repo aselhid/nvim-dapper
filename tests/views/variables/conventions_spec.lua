@@ -59,4 +59,58 @@ describe("variables-view conventions", function()
     assert.equals("DapperVariablesError", conventions.retry.highlight_group)
     assert.equals("retry", conventions.retry.action_name)
   end)
+
+  it("2.4 highlight groups are hi-default-link-ed at first mount and re-mount preserves user overrides", function()
+    -- This test exercises the mounting path, so it needs a panel, session
+    -- harness, and dap stub. Done inline rather than in lifecycle_spec
+    -- because the assertion target is conventions/highlight installation.
+    local H = require("tests.session.mock_adapter")
+    local dap_stub = require("tests.helpers.dap_stub")
+    local reload_variables = require("tests.helpers.reload_variables")
+
+    H.reset()
+    H.setup()
+    reload_variables.reload()
+    dap_stub.install({ active = false })
+    local panel = require("nvim-dapper.panel.main")
+    panel.setup({})
+
+    -- Pre-define one group with a concrete (non-default) value. `hi default
+    -- link` must NOT override a concrete definition, so this value must
+    -- survive both first mount and re-mount.
+    vim.api.nvim_set_hl(0, "DapperVariablesString", { fg = "#ff0000", default = false })
+
+    local view = require("nvim-dapper.views.variables")
+    view.setup({})
+
+    -- First mount.
+    panel.open("variables")
+
+    -- All groups must now exist (the un-overridden ones via `hi default link`).
+    for _, entry in ipairs({
+      "DapperVariablesString", "DapperVariablesNumber", "DapperVariablesBoolean",
+      "DapperVariablesFunction", "DapperVariablesNullish", "DapperVariablesObject",
+      "DapperVariablesError", "DapperVariablesName", "DapperVariablesMeta",
+    }) do
+      local hl = vim.api.nvim_get_hl(0, { name = entry, link = false })
+      assert.is_table(hl)
+    end
+
+    -- Pre-defined group survived: fg is still red.
+    local s = vim.api.nvim_get_hl(0, { name = "DapperVariablesString", link = false })
+    assert.equals(0xff0000, s.fg)
+
+    -- Re-mount: close, then re-open. User override must still survive.
+    panel.close()
+    panel.open("variables")
+    s = vim.api.nvim_get_hl(0, { name = "DapperVariablesString", link = false })
+    assert.equals(0xff0000, s.fg)
+
+    pcall(function() view._reset() end)
+    pcall(function() panel._reset() end)
+    dap_stub.uninstall()
+    H.teardown()
+    -- Clean up the test-installed highlight.
+    pcall(function() vim.api.nvim_set_hl(0, "DapperVariablesString", {}) end)
+  end)
 end)

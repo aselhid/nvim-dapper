@@ -114,6 +114,66 @@ describe("variables-view lifecycle", function()
     assert.equals(1, #unsubs)
   end)
 
+  it("4.9 mounting while paused issues exactly one scopes request on the next vim.schedule tick", function()
+    panel = fresh()
+    -- Drive the session into the paused state via the mock adapter.
+    H.start_session("s1")
+    H.init_session("s1")
+    H.stop_at("s1", 1, 42)
+
+    -- Swap to the dap stub so the view's `require("dap").session():request`
+    -- is observable. The session-manager state (built via the mock adapter
+    -- before this swap) is unaffected — it stores session objects directly
+    -- rather than re-requiring `dap`.
+    dap_stub.install({ active = true })
+
+    view = require("nvim-dapper.views.variables")
+    view.setup({})
+    panel.open("variables")
+
+    -- Initial render must be the loading placeholder, NOT an empty state.
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    assert.equals(1, #lines)
+    assert.is_truthy(lines[1]:lower():find("loading"))
+
+    -- Before the scheduled tick: zero requests.
+    assert.equals(0, dap_stub.count("scopes"))
+
+    -- Flush the scheduled callbacks.
+    vim.wait(50, function() return dap_stub.count("scopes") > 0 end)
+
+    assert.equals(1, dap_stub.count("scopes"))
+    assert.equals(0, dap_stub.count("variables"))
+    -- The single request must target the focused frame id (42 per stop_at above).
+    local calls = dap_stub.calls()
+    assert.equals(42, calls[1].args.frameId)
+  end)
+
+  it("4.10 mounting while running renders session-pending, zero requests, then scopes on first subsequent stopped", function()
+    panel = fresh()
+    -- Session active but no thread stopped → "running" state at mount time.
+    H.start_session("s1")
+    H.init_session("s1")
+    dap_stub.install({ active = true })
+
+    view = require("nvim-dapper.views.variables")
+    view.setup({})
+    panel.open("variables")
+
+    -- Initial render must be session-pending; zero requests issued.
+    local conventions = require("nvim-dapper.views.variables.conventions")
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    assert.equals(conventions.empty_states["session-pending"], lines[1])
+    assert.equals(0, dap_stub.count("scopes"))
+
+    -- First subsequent stopped → one scopes request.
+    H.stop_at("s1", 1, 42)
+    vim.wait(50, function() return dap_stub.count("scopes") > 0 end)
+    assert.equals(1, dap_stub.count("scopes"))
+  end)
+
   it("4.11 mounting with no active session renders no-session and issues zero requests", function()
     panel = fresh()
     dap_stub.install({ active = false })

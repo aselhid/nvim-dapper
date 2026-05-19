@@ -94,9 +94,6 @@ end
 ---@type dapper.Namespace|nil
 local namespace = nil
 
----@type "no-session"|"session-pending"|"no-data"|"tree"|"loading"|nil
-local render_state = nil
-
 ---@type boolean
 local subscribed = false
 
@@ -105,6 +102,12 @@ local registered = false
 
 ---@type integer|nil  previously-focused (non-panel) source window
 local source_win_candidate = nil
+
+---@type integer|nil  active debounce timer for the viewport-recompute (§6.3)
+local debounce_timer_handle = nil
+
+---@type integer|nil  augroup hosting CursorMoved/WinScrolled autocmds (§6.3)
+local viewport_augroup = nil
 
 -- ─── Highlight default-links ────────────────────────────────────────────────
 
@@ -131,8 +134,6 @@ end
 
 -- ─── Lifecycle callbacks ────────────────────────────────────────────────────
 
-local on_session_event_handler  -- forward-declared; defined below
-
 local function on_mount(buf, _ctx)
   -- 1. Pool namespace.
   namespace = get_pool().concern(CONCERN_NAME)
@@ -141,28 +142,36 @@ local function on_mount(buf, _ctx)
   -- 2. Highlight groups.
   install_highlights()
 
-  -- 3. Subscribe (re-subscribe on remount per spec).
+  -- 3. Inject runtime refs into fetch so it can request redraws and read
+  --    session state through the pull accessors.
+  fetch._inject({
+    panel   = get_panel(),
+    session = get_session(),
+    config  = config,
+  })
+
+  -- 4. Subscribe (re-subscribe on remount per spec).
   if not subscribed then
     get_session().subscribe(SUBSCRIBER_ID, function(event)
-      on_session_event_handler(nil, event)
+      fetch.on_session_event(event)
     end)
     subscribed = true
   end
 
-  -- 4. Probe session and decide initial render path.
+  -- 5. Probe session and decide initial render path. The panel calls
+  -- `spec.render(buf, ctxs[id])` immediately after `on_mount` returns, so
+  -- the render-state setters below are sufficient — no need for a direct
+  -- tree.render_* call here (which would just double-write the buffer).
   local state = probe_session_state()
   if state == "paused" then
-    render_state = "loading"
-    tree.render_loading_scopes(buf, namespace)
+    fetch._set_render_state("loading")
     local frame_id = get_session().current_frame()
     fetch.bump_generation()
     fetch.request_initial_scopes(frame_id)
   elseif state == "running" then
-    render_state = "session-pending"
-    tree.render_empty_state(buf, namespace, "session-pending")
+    fetch._set_render_state("session-pending")
   else
-    render_state = "no-session"
-    tree.render_empty_state(buf, namespace, "no-session")
+    fetch._set_render_state("no-session")
   end
 end
 
@@ -171,16 +180,55 @@ local function on_unmount(_buf, _ctx)
     get_session().unsubscribe(SUBSCRIBER_ID)
     subscribed = false
   end
+  -- Clear fetch state so a subsequent remount starts from a clean slate.
+  -- Without this, `state.scopes` survives the unmount and a later
+  -- `continued` event greys a stale tree instead of rendering
+  -- `session-pending` (spec §5.12 for the unmount→remount path).
+  -- The viewport debounce timer is also stopped here as a backstop in
+  -- case on_blur did not run (e.g. forced unmount on buffer delete).
+  if debounce_timer_handle then
+    pcall(vim.fn.timer_stop, debounce_timer_handle)
+    debounce_timer_handle = nil
+  end
+  if viewport_augroup ~= nil then
+    pcall(vim.api.nvim_clear_autocmds, { group = viewport_augroup })
+  end
+  fetch._reset()
   -- Clear extmarks across all tracked buffers for our concern. Note: this
   -- only clears the marks, not the namespace handle itself — concern
   -- namespaces are plugin-lifetime and remain cached in the pool, so
   -- re-mount returns the same handle.
   get_pool().clear(CONCERN_NAME)
   namespace = nil
-  render_state = nil
 end
 
-local function on_focus(_buf, ctx)
+-- ─── Viewport-aware recompute (§6.2/§6.3) ───────────────────────────────────
+--
+-- After every render, and after every debounced CursorMoved/WinScrolled
+-- against the panel buffer, we ask fetch.recompute_window_of_interest to
+-- look for paged-children affordances whose row falls inside the WoI and
+-- enqueue the next page for them. The debounce is a trailing-edge timer
+-- so a fast scroll fires the recompute exactly once after settling.
+
+local function stop_debounce_timer()
+  if debounce_timer_handle then
+    pcall(vim.fn.timer_stop, debounce_timer_handle)
+    debounce_timer_handle = nil
+  end
+end
+
+local function schedule_recompute(panel_win)
+  stop_debounce_timer()
+  local delay = math.max(0, config.debounce_ms or 16)
+  debounce_timer_handle = vim.fn.timer_start(delay, function()
+    debounce_timer_handle = nil
+    if panel_win and api.nvim_win_is_valid(panel_win) then
+      pcall(fetch.recompute_window_of_interest, { win = panel_win })
+    end
+  end)
+end
+
+local function on_focus(buf, ctx)
   -- Record the window the user came from as the source-window candidate.
   -- `winnr('#')` is Neovim's "alternate window"; valid because the panel
   -- becomes current during open()/show_view, leaving the previous source
@@ -194,70 +242,114 @@ local function on_focus(_buf, ctx)
   then
     source_win_candidate = prev_win
   end
-  -- TODO(section 6): start CursorMoved / WinScrolled debounced listeners.
+
+  -- §6.3: install debounced CursorMoved/WinScrolled listeners on the
+  -- panel buffer so the WoI recomputes on the trailing edge of scroll
+  -- and cursor motion.
+  viewport_augroup = viewport_augroup
+    or api.nvim_create_augroup("DapperVariablesViewport", { clear = true })
+  api.nvim_clear_autocmds({ group = viewport_augroup })
+  api.nvim_create_autocmd({ "CursorMoved", "WinScrolled" }, {
+    group = viewport_augroup,
+    buffer = buf,
+    callback = function() schedule_recompute(ctx.win) end,
+  })
+  -- Post-focus recompute (e.g. switching back to the view should pick up
+  -- any paging affordance that scrolled in while the view was inactive).
+  schedule_recompute(ctx.win)
 end
 
 local function on_blur(_buf, _ctx)
-  -- TODO(section 6): stop the debounced listeners.
+  stop_debounce_timer()
+  if viewport_augroup ~= nil then
+    pcall(api.nvim_clear_autocmds, { group = viewport_augroup })
+  end
 end
 
 -- ─── Render entry-point invoked by the panel ────────────────────────────────
 
-local function render(buf, _ctx)
+local function render(buf, ctx)
   -- The panel contract guarantees on_mount precedes render; namespace must
   -- exist by the time we get here.
   assert(namespace ~= nil, "[nvim-dapper.views.variables] render: namespace not allocated (on_mount must run first)")
-  if render_state == "no-session" or render_state == "session-pending" or render_state == "no-data" then
-    tree.render_empty_state(buf, namespace, render_state)
-  elseif render_state == "loading" then
+  local snapshot = fetch.snapshot()
+  local r = snapshot.render
+  local paging_rows = nil
+  if r == "no-session" or r == "session-pending" then
+    tree.render_empty_state(buf, namespace, r)
+  elseif r == "loading" then
     tree.render_loading_scopes(buf, namespace)
+  elseif r == "tree" then
+    paging_rows = tree.render_tree(buf, namespace, snapshot)
   else
-    -- Full tree render is a section-9 deliverable; for now fall back to
-    -- an explicit "no-data" line if there's nothing else to show.
     tree.render_empty_state(buf, namespace, "no-data")
   end
-end
-
--- ─── Session-event handler (skeleton; section 5 fleshes out) ────────────────
-
-on_session_event_handler = function(_ctx, event)
-  -- The handler is small here on purpose: per spec, only four kinds matter
-  -- and DAP requests must be deferred to vim.schedule. Sections 5+ replace
-  -- this skeleton with the full tree-update logic.
-  if event.kind ~= "stopped"
-     and event.kind ~= "frame_changed"
-     and event.kind ~= "continued"
-     and event.kind ~= "terminated"
-  then
-    return
-  end
-  fetch.bump_generation()
-  -- Re-render to clear stale state. Real handler bodies arrive in section 5.
-  if event.kind == "terminated" then
-    render_state = "no-session"
-    get_panel().request_redraw(VIEW_ID)
-  elseif event.kind == "continued" then
-    -- Section 5 will grey the tree; for the scaffold, just request a redraw.
-    get_panel().request_redraw(VIEW_ID)
+  -- §6.3: post-render WoI recompute. Publish the row→paging-ref map first
+  -- so the recompute walks the freshly rendered affordance rows.
+  fetch._set_paging_rows(paging_rows)
+  if ctx and ctx.win and api.nvim_win_is_valid(ctx.win) then
+    pcall(fetch.recompute_window_of_interest, { win = ctx.win })
   end
 end
 
 -- ─── Action handlers (stubs for now; sections 5–11 wire the real logic) ─────
 
 local function register_actions()
-  actions.action("expand",                function(_ctx, _node) end)
-  actions.action("collapse",              function(_ctx, _node) end)
+  actions.action("expand",   function(_ctx, node) fetch.expand_node(node)   end)
+  actions.action("collapse", function(_ctx, node) fetch.collapse_node(node) end)
   actions.action("expand-all-children",   function(_ctx, _node) end)
   actions.action("collapse-all-children", function(_ctx, _node) end)
-  actions.action("jump-to-source",        function(_ctx, _node)
-    -- Section 11: validate source_win_candidate, fall back, then notify on miss.
-    vim.notify(
-      "[nvim-dapper.views.variables] jump-to-source: no source location available",
-      vim.log.levels.INFO
-    )
+  actions.action("jump-to-source", function(ctx, node)
+    -- §11.2: extract source from the node. `node.source.path` + line/column
+    -- are the canonical DAP fields; we tolerate the alternative shape where
+    -- the variable carries `presentationHint` with a source location.
+    local src, line, col
+    if node then
+      if node.source and type(node.source.path) == "string" then
+        src, line, col = node.source.path, node.line or 1, node.column or 1
+      elseif node.presentationHint and node.presentationHint.source
+             and type(node.presentationHint.source.path) == "string" then
+        src  = node.presentationHint.source.path
+        line = node.presentationHint.line or 1
+        col  = node.presentationHint.column or 1
+      end
+    end
+    if src == nil then
+      -- §11.4
+      vim.notify(
+        "[nvim-dapper.views.variables] jump-to-source: no source location available",
+        vim.log.levels.INFO
+      )
+      return
+    end
+    local panel_win = ctx.win or 0
+    local target = source_win_candidate
+    -- §11.1: validate stored candidate is still valid + same tabpage + non-panel.
+    if not target
+       or not api.nvim_win_is_valid(target)
+       or target == panel_win
+       or api.nvim_win_get_tabpage(target) ~= api.nvim_win_get_tabpage(panel_win)
+    then
+      -- §11.3: fall back to the first non-panel window in the tabpage.
+      target = nil
+      for _, w in ipairs(api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(panel_win))) do
+        if w ~= panel_win then target = w; break end
+      end
+    end
+    if target == nil then
+      vim.notify(
+        "[nvim-dapper.views.variables] jump-to-source: no candidate source window",
+        vim.log.levels.INFO
+      )
+      return
+    end
+    -- Open/load the buffer in `target` and place the cursor.
+    api.nvim_set_current_win(target)
+    vim.cmd("keepalt edit " .. vim.fn.fnameescape(src))
+    pcall(api.nvim_win_set_cursor, target, { line, math.max(0, (col or 1) - 1) })
   end)
-  actions.action("retry",                 function(_ctx, _node) end)
-  actions.action("load-more",             function(_ctx, _node) end)
+  actions.action("retry",     function(_ctx, node) fetch.retry(node)     end)
+  actions.action("load-more", function(_ctx, node) fetch.load_more(node) end)
 end
 
 -- ─── Public API ─────────────────────────────────────────────────────────────
@@ -306,11 +398,24 @@ function M._reset()
     subscribed = false
   end
   pcall(function() get_pool().clear(CONCERN_NAME) end)
+  if debounce_timer_handle then
+    pcall(vim.fn.timer_stop, debounce_timer_handle)
+    debounce_timer_handle = nil
+  end
+  if viewport_augroup ~= nil then
+    pcall(api.nvim_clear_autocmds, { group = viewport_augroup })
+    viewport_augroup = nil
+  end
   fetch._reset()
   actions._reset()
   namespace = nil
-  render_state = nil
   source_win_candidate = nil
+  -- §12.8: clearing `registered` here is exactly what makes a subsequent
+  -- `view.setup({})` re-invoke `panel.register_view`. If the panel was
+  -- NOT also reset, that call surfaces the panel's standard duplicate-id
+  -- error — which is the spec invariant. The canonical cycle
+  -- (`panel._reset()` then `view._reset()`) keeps this working because
+  -- the panel reset wipes the registry before the re-register attempt.
   registered = false
   highlights_installed = false
   config = vim.deepcopy(CONFIG_DEFAULTS)
