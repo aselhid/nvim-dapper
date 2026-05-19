@@ -144,7 +144,7 @@ describe("variables-view session-event handler", function()
     -- Termination is debounced; flush.
     H.flush_timers()
 
-    local conventions = require("nvim-dapper.views.variables.conventions")
+    local conventions = require("nvim-dapper.views.conventions")
     local lines = buf_lines(panel)
     assert.equals(1, #lines)
     assert.equals(conventions.empty_states["no-session"], lines[1])
@@ -251,7 +251,7 @@ describe("variables-view session-event handler", function()
     -- No stopped event yet, so the tree is empty. Fire continued and assert
     -- the buffer shows the session-pending wording, NOT a greyed empty tree.
     H.continue("s1", 1)
-    local conventions = require("nvim-dapper.views.variables.conventions")
+    local conventions = require("nvim-dapper.views.conventions")
     local lines = buf_lines(panel)
     assert.equals(1, #lines)
     assert.equals(conventions.empty_states["session-pending"], lines[1])

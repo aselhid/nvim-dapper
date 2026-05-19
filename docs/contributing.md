@@ -178,6 +178,33 @@ an investigation panel — may subscribe, unsubscribe, or otherwise
 reference `"main-panel"` as a subscriber id. Future panels choose
 distinct ids (e.g. `"investigation-panel"`).
 
+## Shared view-author conventions
+
+The module `nvim-dapper.views.conventions`
+(`lua/nvim-dapper/views/conventions.lua`) is the SINGLE SOURCE OF TRUTH
+for the shared view-author surface used by every panel view (variables,
+stack, breakpoints, watches, and any future view). Its published table
+exposes six top-level fields — `tree`, `actions`, `empty_states`,
+`loading`, `jump_to_source`, `retry` — and the names of the
+`DapperVariables{String,Number,Boolean,Function,Nullish,Object,Error,Name,Meta}`
+highlight family.
+
+The module also owns idempotent installation of the type-aware
+`DapperVariables*` `hi default link` defaults: the install runs once on
+first `require`, so any view that requires the module transitively gets
+the defaults — no view installs them itself.
+
+Per-view subsections (variables/stack/breakpoints/watches) consume this
+module rather than re-derive any of its constants locally. A CI lint
+rejects local re-derivation and rejects `require` of the now-deleted
+`nvim-dapper.views.variables.conventions` path.
+
+The `DapperVariables*` highlight group names are preserved from
+variables-view's prior ownership of the family: renaming them would
+break user re-links in colorschemes, and the name `DapperVariables*` is
+deliberately treated as the *shared* visual surface, not a
+variables-view concern, in spite of the prefix.
+
 ## Reserved view identifiers
 
 The following identifiers are reserved by the variables view
@@ -189,7 +216,7 @@ The following identifiers are reserved by the variables view
 - Named actions published by the variables view module:
   `expand`, `collapse`, `expand-all-children`, `collapse-all-children`,
   `jump-to-source`, `retry`, `load-more`. The first six are *conventions*
-  exposed via `nvim-dapper.views.variables.conventions.actions` and reused
+  exposed via `nvim-dapper.views.conventions.actions` and reused
   by sibling Group A views; `load-more` is view-local.
 
 The DAP-isolation lint is narrowed so that files under
@@ -214,7 +241,7 @@ The variables view ships a full request-count integration test at
 `tests/views/variables/integration_spec.lua` (§13.1). It drives the
 view through `session_started` → `stopped` (mixed normal / expensive /
 lazy / object children) → expand → page → `frame_changed` → expand →
-`continued` → `terminated`, and asserts the cumulative `scopes` /
+`continued` → `session_terminated`, and asserts the cumulative `scopes` /
 `variables` request count at every milestone. Sibling Group A views
 (stack, breakpoints, watches) SHOULD ship an analogous spec — the
 same harness (`tests/helpers/dap_stub.lua` + the mock session adapter)

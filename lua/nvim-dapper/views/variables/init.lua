@@ -27,7 +27,7 @@
 local api = vim.api
 
 local actions     = require("nvim-dapper.views.variables.actions")
-local conventions = require("nvim-dapper.views.variables.conventions")
+local conventions = require("nvim-dapper.views.conventions")
 local fetch       = require("nvim-dapper.views.variables.fetch")
 local tree        = require("nvim-dapper.views.variables.tree")
 
@@ -110,17 +110,14 @@ local debounce_timer_handle = nil
 local viewport_augroup = nil
 
 -- ─── Highlight default-links ────────────────────────────────────────────────
-
-local highlights_installed = false
-local function install_highlights()
-  if highlights_installed then return end
-  for _, entry in ipairs(conventions.highlights) do
-    -- `hi default link X Y` only takes effect if X is not already defined,
-    -- so user overrides survive re-mount.
-    vim.cmd(string.format("hi default link %s %s", entry.group, entry.link))
-  end
-  highlights_installed = true
-end
+--
+-- The `DapperVariables*` `hi default link` defaults are installed by the
+-- shared `nvim-dapper.views.conventions` module at first require (see
+-- `view-conventions` capability spec). Requiring the conventions module at
+-- the top of this file is what triggers the install transitively. The view
+-- intentionally does NOT call `hi default link` itself — that ownership
+-- moved to the conventions module so any view (variables, stack, watches,
+-- breakpoints) gets the defaults on first require.
 
 -- ─── Session-state probe ────────────────────────────────────────────────────
 
@@ -139,8 +136,8 @@ local function on_mount(buf, _ctx)
   namespace = get_pool().concern(CONCERN_NAME)
   get_pool().track(namespace, buf)
 
-  -- 2. Highlight groups.
-  install_highlights()
+  -- 2. Highlight groups are installed transitively by the conventions
+  --    module's first-require side-effect (see top-of-file `require`).
 
   -- 3. Inject runtime refs into fetch so it can request redraws and read
   --    session state through the pull accessors.
@@ -417,7 +414,11 @@ function M._reset()
   -- (`panel._reset()` then `view._reset()`) keeps this working because
   -- the panel reset wipes the registry before the re-register attempt.
   registered = false
-  highlights_installed = false
+  -- Reset the conventions module's install flag too so a subsequent
+  -- mount re-installs the defaults from scratch. This matches the
+  -- behaviour that variables-view used to provide locally via
+  -- `highlights_installed = false`.
+  pcall(function() require("nvim-dapper.views.conventions")._reset() end)
   config = vim.deepcopy(CONFIG_DEFAULTS)
 end
 

@@ -10,7 +10,7 @@ local M = {}
 local MODULES = {
   "nvim-dapper.views.variables",
   "nvim-dapper.views.variables.actions",
-  "nvim-dapper.views.variables.conventions",
+  "nvim-dapper.views.conventions",
   "nvim-dapper.views.variables.fetch",
   "nvim-dapper.views.variables.tree",
   "nvim-dapper.panel.main",

@@ -131,11 +131,12 @@ render the `no-session` empty state.
 ### Requirement: Subscribes to a minimal event set
 
 The view's `on_session_event` handler SHALL act on exactly four event
-kinds: `stopped`, `frame_changed`, `continued`, and `terminated`. All
-other event kinds MUST be ignored. The handler MUST NOT issue a DAP
-request directly inside the handler; instead it MUST enqueue work on
-a scheduler that runs on `vim.schedule` so the session manager's
-dispatch loop is not blocked.
+kinds: `stopped`, `frame_changed`, `continued`, and `session_terminated`
+(the canonical event-kind name exported by the session manager; never
+the shorthand `terminated`). All other event kinds MUST be ignored. The
+handler MUST NOT issue a DAP request directly inside the handler;
+instead it MUST enqueue work on a scheduler that runs on `vim.schedule`
+so the session manager's dispatch loop is not blocked.
 
 #### Scenario: Stopped triggers a scopes request
 - **WHEN** the session manager dispatches `stopped` for the focused
@@ -166,11 +167,11 @@ dispatch loop is not blocked.
 - **THEN** the view renders the `session-pending` empty state
 - **AND** issues no DAP requests
 
-#### Scenario: Terminated clears the tree
-- **WHEN** the session manager dispatches `terminated`
+#### Scenario: Session_terminated clears the tree
+- **WHEN** the session manager dispatches `session_terminated`
 - **THEN** the view clears its tree state
-- **AND** renders the "no session active" empty state (see
-  "Empty-state convention")
+- **AND** renders the `no-session` empty state (per the
+  view-conventions module's `empty_states` field)
 
 #### Scenario: Other event kinds are ignored
 - **WHEN** the session manager dispatches `output` or
@@ -444,107 +445,6 @@ view MUST NOT hardcode colour values; only highlight group names.
 - **WHEN** a variable has no `type` field and `value = "false"`
 - **THEN** the value span renders with `DapperVariablesBoolean`
 
-### Requirement: Reusable view-author conventions surfaced explicitly
-
-The view SHALL publish, in its public module API and in
-`docs/contributing.md`, six named conventions for adoption by
-other panel views (`add-stack-view`, `add-breakpoints-view`,
-`add-watches-view`). The conventions module
-(`require("nvim-dapper.views.variables.conventions")`) is the
-SINGLE SOURCE OF TRUTH for the strings, marker glyphs, action
-names, and highlight group names listed below. Sibling views
-MUST `require` this module rather than redefine these constants
-locally; the CI lint (see "CI enforcement of view ownership") MAY
-be extended in sibling-view proposals to enforce this for those
-views. The view module MUST NOT mutate the conventions table at
-runtime; consumers receive a frozen view (e.g. via `vim.tbl_deep_extend`
-into a fresh table at access time) so an accidental write from a
-sibling cannot corrupt the shared surface.
-
-1. **Tree-rendering recipe.** The exact shape of indentation
-   characters, expand markers (collapsed: `▸`, expanded: `▾`),
-   per-indent step width (2 columns), and the rule that indent
-   guides are extmarks from the view's pool namespace (not literal
-   buffer characters).
-2. **Expand/collapse named-action shape.** The action names
-   `expand`, `collapse`, `expand-all-children`,
-   `collapse-all-children`; their handler signature
-   `function(ctx, node)`; and the rule that views MUST NOT bind
-   them to keys themselves.
-3. **Empty-state convention.** Three named empty states:
-   `no-session`, `session-pending`, `no-data`; each rendered as a
-   single buffer line using the `DapperVariablesMeta` group,
-   centred horizontally if the panel width exceeds the message
-   length. The exact wording per state is part of the view's
-   public surface and is documented in `docs/contributing.md`.
-4. **Loading-state convention.** A non-blocking single-line
-   placeholder rendered with `DapperVariablesMeta` at the
-   position where data will appear (e.g. `  loading scopes…`).
-   No spinner animation is required in v1. The placeholder MUST
-   be replaced atomically on response — no flicker between
-   placeholder and final rows.
-5. **Jump-to-source named-action shape.** The action name
-   `jump-to-source`; its handler signature
-   `function(ctx, node)`; the rule that the action targets the
-   "previously focused source window" tracked by the view via
-   `on_focus`/`on_blur`; and the no-op-with-info-notify
-   behaviour when no source location is available.
-6. **Retry-on-failure named-action shape.** The action name
-   `retry`; its handler signature `function(ctx, node)`; the rule
-   that error rows render with `DapperVariablesError`; and the
-   rule that `retry` re-issues the request associated with the
-   row at the cursor. Universal across all tree-bearing views
-   because all such views have failable requests.
-
-Per-view-specific actions that are NOT conventions (e.g. paging
-affordances like `load-more`, which is meaningful only for views
-that page) MAY be exposed in a view's own module but MUST NOT be
-added to `conventions.actions`.
-
-#### Scenario: Conventions module exports the six convention surfaces
-- **WHEN** another view module requires
-  `nvim-dapper.views.variables.conventions`
-- **THEN** the returned table contains fields
-  `tree`, `actions`, `empty_states`, `loading`, `jump_to_source`,
-  `retry` covering the six conventions above
-- **AND** `conventions.actions` contains the four expand/collapse
-  action names plus `jump-to-source` and `retry` — exactly six
-  names, with `load-more` explicitly absent
-
-#### Scenario: Default link for meta highlight is installed
-- **WHEN** the view is mounted for the first time
-- **THEN** `DapperVariablesMeta` is linked to `Comment` via
-  `hi default link`
-
-#### Scenario: Empty state renders when no session is active
-- **WHEN** the view is mounted and the session manager reports no
-  active session
-- **THEN** the buffer contains exactly one line using the
-  `no-session` wording from the conventions module
-- **AND** the line uses the `DapperVariablesMeta` highlight group
-
-#### Scenario: Empty state renders when session is active but running
-- **WHEN** the view is mounted and the session manager reports an
-  active session with no focused frame (thread is running)
-- **THEN** the buffer contains exactly one line using the
-  `session-pending` wording from the conventions module
-- **AND** the line uses the `DapperVariablesMeta` highlight group
-
-#### Scenario: Empty state renders when stopped frame has zero scopes
-- **WHEN** a `stopped` event triggers a `scopes` request that
-  returns an empty list
-- **THEN** the buffer contains exactly one line using the
-  `no-data` wording from the conventions module
-- **AND** the line uses the `DapperVariablesMeta` highlight group
-
-#### Scenario: Loading placeholder is replaced atomically
-- **WHEN** a `scopes` request is in flight and the loading
-  placeholder is visible
-- **AND** the response arrives
-- **THEN** the buffer is updated in a single edit such that no
-  intermediate frame shows both the placeholder and partial
-  content
-
 ### Requirement: Named-action surface
 
 The view module SHALL expose `view.action(name, handler)` for
@@ -744,3 +644,41 @@ owned by `add-debugger-keybinds`).
 - **THEN** the lint step fails identifying the file and the
   disallowed call
 
+### Requirement: Reuses view-conventions module
+
+The view SHALL obtain tree / expand-collapse / empty-state / loading /
+jump-to-source / retry constants by requiring
+`nvim-dapper.views.conventions` and SHALL NOT redefine any of the
+fields published by that module. The view SHALL use the
+view-conventions-published highlight groups (the
+`DapperVariables{String,Number,Boolean,Function,Nullish,Object,Error,Name,Meta}`
+family) and SHALL NOT introduce a parallel `DapperVariables*`-shaped
+local highlight family. Requiring the conventions module at first
+mount transitively installs the type-aware highlight defaults via the
+conventions module's own install path; the view does not call
+`hi default link` itself.
+
+#### Scenario: View source requires the conventions module
+- **WHEN** static import audit runs against
+  `lua/nvim-dapper/views/variables/`
+- **THEN** at least one file requires
+  `"nvim-dapper.views.conventions"`
+- **AND** no file in that directory requires the now-deleted
+  `"nvim-dapper.views.variables.conventions"`
+
+#### Scenario: View does not redefine convention fields
+- **WHEN** static lint runs against
+  `lua/nvim-dapper/views/variables/`
+- **THEN** no file in that directory contains a local definition of
+  `tree`, `actions`, `empty_states`, `loading`, `jump_to_source`,
+  or `retry` shaped to shadow the conventions module's tables
+
+#### Scenario: View does not install the highlight family directly
+- **WHEN** static lint runs against
+  `lua/nvim-dapper/views/variables/`
+- **THEN** no file in that directory calls
+  `vim.api.nvim_set_hl(_, "DapperVariables<X>", _)` or
+  `vim.cmd("hi default link DapperVariables<X> ...")` for any
+  `<X>` in the type-aware family
+- **AND** the installs happen via the conventions module's first-
+  require side-effect

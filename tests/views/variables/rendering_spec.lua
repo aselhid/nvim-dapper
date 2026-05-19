@@ -71,7 +71,7 @@ describe("variables-view rendering details (§9)", function()
     -- Indent step = 2; scope at depth 1 → 2 spaces; variable at depth 2 → 4 spaces.
     -- Source the markers from `conventions` so a glyph change there doesn't
     -- silently make this test irrelevant (the assertion stays load-bearing).
-    local conventions = require("nvim-dapper.views.variables.conventions")
+    local conventions = require("nvim-dapper.views.conventions")
     local mk_expanded = conventions.tree.marker_expanded
     assert.is_truthy(lines[1]:match("^  " .. vim.pesc(mk_expanded) .. " Locals$"))
     assert.is_truthy(lines[2]:match("^    x = 1$"))
@@ -113,7 +113,7 @@ describe("variables-view rendering details (§9)", function()
     view2.setup({})
     panel2.open("variables")
     local lines = buf_lines(panel2)
-    local conventions = require("nvim-dapper.views.variables.conventions")
+    local conventions = require("nvim-dapper.views.conventions")
     assert.equals(conventions.empty_states["no-session"], lines[1])
     assert.is_true(contains(hl_at(panel2, 0, 0), "DapperVariablesMeta"))
 
@@ -132,7 +132,7 @@ describe("variables-view rendering details (§9)", function()
     -- At this point the loading placeholder is rendered; confirm it.
     local placeholder_lines = buf_lines(panel)
     assert.equals(1, #placeholder_lines)
-    local conventions = require("nvim-dapper.views.variables.conventions")
+    local conventions = require("nvim-dapper.views.conventions")
     assert.equals(string.format(conventions.loading.format, "scopes"), placeholder_lines[1])
 
     -- Attach to the panel buffer and count on_lines events for the

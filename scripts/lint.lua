@@ -652,6 +652,93 @@ local function rule_view_no_keymaps(src, tokens, in_view_module)
   return violations
 end
 
+-- view-conventions ownership rules (extract-view-conventions-module §5).
+--
+-- Rule A (conventions-shadow): no file under `lua/nvim-dapper/` (outside the
+-- conventions module file itself) may re-derive the six published conventions
+-- fields. Detection: at least 5 of the 6 field names appear as the LHS of
+-- table-key or assignment statements in the same file. Reading the fields
+-- via `conventions.tree`, `conventions.actions`, etc. is fine — those are
+-- dot-accesses, not key definitions, so the heuristic doesn't trip.
+--
+-- The exemption is the canonical conventions source file at
+-- `lua/nvim-dapper/views/conventions.lua` (or, if it later becomes a
+-- directory, anything under `lua/nvim-dapper/views/conventions/`).
+local CONVENTIONS_FIELDS = {
+  "tree", "actions", "empty_states", "loading", "jump_to_source", "retry",
+}
+
+local function is_conventions_module(path)
+  return path:match("/nvim%-dapper/views/conventions%.lua$") ~= nil
+      or path:find("/nvim%-dapper/views/conventions/") ~= nil
+end
+
+local function rule_conventions_shadow(tokens, path)
+  -- The rule applies under `lua/nvim-dapper/` — inlined here because the
+  -- `is_nvim_dapper_lua` helper is declared further down in the driver
+  -- section and lexical scoping would not capture it.
+  if not path:find("/lua/nvim%-dapper/") then return {} end
+  if is_conventions_module(path) then return {} end
+  local hits = {}            -- field -> first-seen line number
+  for i, t in ipairs(tokens) do
+    if t.kind == "id" then
+      for _, field in ipairs(CONVENTIONS_FIELDS) do
+        if t.value == field then
+          -- LHS of an assignment: next token is `=` (NOT `==`).
+          local nxt = tokens[i + 1]
+          if nxt and nxt.kind == "punct" and nxt.value == "=" then
+            hits[field] = hits[field] or t.line
+          end
+        end
+      end
+    end
+  end
+  local distinct = 0
+  for _ in pairs(hits) do distinct = distinct + 1 end
+  if distinct < 5 then return {} end
+  local first_line = math.huge
+  local first_field = nil
+  for field, line in pairs(hits) do
+    if line < first_line then first_line = line; first_field = field end
+  end
+  return { {
+    line = first_line,
+    rule = "conventions-shadow",
+    msg = "file re-derives the view-conventions surface (saw "
+       .. distinct .. " of 6 fields including "
+       .. tostring(first_field) .. "); require nvim-dapper.views.conventions instead",
+  } }
+end
+
+-- Rule B (old-conventions-path): the legacy
+-- `require("nvim-dapper.views.variables.conventions")` path is dead.
+-- Reject it from any source or test file. The new path is
+-- `nvim-dapper.views.conventions`.
+local function rule_old_conventions_path(src)
+  local violations = {}
+  local line = 1
+  local prev = 1
+  local i = 1
+  while true do
+    local s, e = src:find(
+      "require%s*%(?%s*[\"']nvim%-dapper%.views%.variables%.conventions[\"']%)?",
+      i
+    )
+    if not s then break end
+    for j = prev, s - 1 do
+      if src:sub(j, j) == "\n" then line = line + 1 end
+    end
+    prev = s
+    violations[#violations + 1] = {
+      line = line,
+      rule = "old-conventions-path",
+      msg = "require('nvim-dapper.views.variables.conventions') is dead; use require('nvim-dapper.views.conventions')",
+    }
+    i = e + 1
+  end
+  return violations
+end
+
 -- Task 13.2: the main panel must observe DAP state through the session
 -- manager only. Reject `require("dap")`, `require("dap.listeners")`, and
 -- `require("dap").session()` (or .session field access) from any file under
@@ -754,6 +841,8 @@ local function lint_file(path)
   for _, v in ipairs(rule_panel_no_dap(src, is_panel_main_module(path))) do all[#all + 1] = v end
   for _, v in ipairs(rule_view_no_keymaps(src, tokens, is_view_module(path))) do all[#all + 1] = v end
   for _, v in ipairs(rule_view_no_dap_alias(src, is_view_module(path))) do all[#all + 1] = v end
+  for _, v in ipairs(rule_conventions_shadow(tokens, path)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_old_conventions_path(src)) do all[#all + 1] = v end
 
   table.sort(all, function(a, b) return a.line < b.line end)
   for _, v in ipairs(all) do
@@ -781,6 +870,15 @@ function M.main(args)
     os.exit(1)
   end
 end
+
+-- Test hooks — surfaced on the returned module so a busted spec can drive
+-- individual rule functions without re-sourcing the file. Underscore-prefixed
+-- to mark them as not part of the public CLI contract.
+M._test_hooks = {
+  tokenize                  = tokenize,
+  rule_conventions_shadow   = rule_conventions_shadow,
+  rule_old_conventions_path = rule_old_conventions_path,
+}
 
 -- Allow `lua scripts/lint.lua <root...>` invocation.
 if arg and arg[0] and arg[0]:match("lint%.lua$") then

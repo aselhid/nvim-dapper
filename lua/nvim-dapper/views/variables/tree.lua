@@ -8,7 +8,7 @@
 --- The full tree data model and incremental renderer are not yet implemented;
 --- the rest of this module raises a clear "not yet implemented" error.
 
-local conventions = require("nvim-dapper.views.variables.conventions")
+local conventions = require("nvim-dapper.views.conventions")
 
 local api = vim.api
 

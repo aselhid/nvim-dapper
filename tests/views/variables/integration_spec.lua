@@ -108,12 +108,12 @@ describe("variables-view end-to-end & §3.4 enforcement (§13)", function()
     H.continue("s1", 1)
     assert.equals(before_total, dap_stub.count("scopes") + dap_stub.count("variables"))
 
-    -- ── terminated → no-session render ─────────────────────────────────
+    -- ── session_terminated → no-session render ─────────────────────────
     H.terminate("s1")
     H.exit("s1", 0)
     H.disconnect("s1")
     H.flush_timers()
-    local conventions = require("nvim-dapper.views.variables.conventions")
+    local conventions = require("nvim-dapper.views.conventions")
     local lines = buf_lines(panel)
     assert.equals(conventions.empty_states["no-session"], lines[1])
   end)
