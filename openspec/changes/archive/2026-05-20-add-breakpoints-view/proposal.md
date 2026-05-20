@@ -30,7 +30,7 @@ agent-proposed breakpoint tool remains visible.
   `breakpoint` event kind introduced by the modified
   `dap-session-manager` capability. All other kinds are
   ignored.
-- Require `nvim-dapper.views.variables.conventions` for the
+- Require `nvim-dapper.views.conventions` for the
   tree/expand/empty/loading/jump-to-source/retry conventions and
   the shared `DapperVariables*` highlight groups. The view
   introduces exactly one new highlight group,
@@ -76,7 +76,7 @@ agent-proposed breakpoint tool remains visible.
   consumer of the main panel — list-render shape, three
   side-effecting human-action contracts, the new
   `DapperBreakpointsDisabled` highlight group, reuse of the
-  variables-view conventions module, source-line preview lazy
+  view-conventions module, source-line preview lazy
   load, and the standard subscriber-id / extmark-pool / event /
   CI-lint contracts.
 

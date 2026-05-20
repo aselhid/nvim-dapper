@@ -90,6 +90,75 @@ carry a `session_id` field.
 - **THEN** the manager treats this as a programming error, logs it via
   `vim.notify` at error level, and does not dispatch the event
 
+### Requirement: Session identity and focus tracking
+
+The manager SHALL tag every event payload and every accessor return
+value that refers to a session with a `session_id`. The manager SHALL
+observe all live `nvim-dap` sessions (since `nvim-dap` itself supports
+parallel sessions and may spawn child sessions via `startDebugging`)
+and SHALL designate exactly one as *focused*. Focus MUST follow
+`nvim-dap`'s own convention: the session most recently emitting a
+`stopped` event becomes focused; on focused-session termination, focus
+moves to another live session if one exists.
+
+For events whose payload conceptually has no originating session — at
+present only `breakpoint` events dispatched while no session is
+focused (per the "Breakpoint event signals a re-pull" scenario in
+this requirement set) — the manager SHALL set `session_id` to the
+sentinel value `vim.NIL` rather than `nil`. Consumers MUST treat
+`vim.NIL` as "no active session" rather than as a missing field, so
+the "Every payload MUST carry a `session_id` field" invariant of the
+typed event stream is preserved at the language level (the field is
+always present; only its value is the sentinel). All other event
+kinds (`session_started`, `session_terminated`, `stopped`,
+`continued`, `thread_changed`, `frame_changed`, `focus_changed`,
+`output`, `adapter_failed`, `attach_failed`) MUST carry a non-nil,
+non-`vim.NIL` `session_id` identifying the originating session.
+
+#### Scenario: Event payload includes session_id
+- **WHEN** any event is dispatched whose kind is one of
+  `session_started`, `session_terminated`, `stopped`, `continued`,
+  `thread_changed`, `frame_changed`, `focus_changed`, `output`,
+  `adapter_failed`, or `attach_failed`
+- **THEN** its payload's `session_id` field is non-nil, is not
+  `vim.NIL`, and identifies the originating session
+
+#### Scenario: Breakpoint event with no focused session uses vim.NIL
+- **WHEN** a `breakpoint` event is dispatched while no session is
+  focused (e.g. the user toggled a breakpoint via `nvim-dap`'s
+  source-buffer keymap with no active session)
+- **THEN** its payload's `session_id` field is present (the typed
+  event stream invariant is preserved)
+- **AND** its value is exactly `vim.NIL` (not `nil`, not an empty
+  string, not zero)
+- **AND** consumers reading the field observe a value distinguishable
+  from "field absent"
+
+#### Scenario: Focus shifts on stopped in another session
+- **WHEN** session `A` is focused and session `B` (already running) emits
+  a `stopped` event
+- **THEN** the manager dispatches the `stopped` event with
+  `session_id = B`
+- **AND** a `focus_changed` event is dispatched with `session_id = B`
+  carrying a `previous_session_id` field equal to `A`
+- **AND** subsequent calls to `current_session()` return `B`
+
+#### Scenario: Focus shifts on termination of the focused session
+- **WHEN** the focused session terminates and another live session `C`
+  remains
+- **THEN** `session_terminated` is dispatched for the focused session
+- **AND** `focus_changed` is dispatched naming `C` as the new focus
+- **AND** `current_session()` returns `C`
+
+#### Scenario: Child session via startDebugging is observed, not displaced
+- **WHEN** a debug adapter spawns a child session via the
+  `startDebugging` request while the parent is still active
+- **THEN** the manager dispatches `session_started` for the child with
+  the child's `session_id`
+- **AND** no `session_terminated` is dispatched for the parent
+- **AND** focus follows whichever session next emits a `stopped` event,
+  per the focus rule above
+
 ## ADDED Requirements
 
 ### Requirement: Breakpoint state tracking and accessors

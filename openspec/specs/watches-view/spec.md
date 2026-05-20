@@ -1,5 +1,8 @@
-## ADDED Requirements
+# watches-view Specification
 
+## Purpose
+TBD - created by archiving change add-watches-view. Update Purpose after archive.
+## Requirements
 ### Requirement: Registration with the main panel
 
 The watches view SHALL register itself with the main panel via
@@ -71,11 +74,11 @@ call `vim.api.nvim_create_namespace` directly.
 - **THEN** no file in that directory calls
   `vim.api.nvim_create_namespace`
 
-### Requirement: Reuses variables-view conventions module
+### Requirement: Reuses view-conventions module
 
 The view SHALL obtain tree/expand/empty-state/loading/jump-to-source/
 retry constants by requiring
-`nvim-dapper.views.variables.conventions` and SHALL NOT
+`nvim-dapper.views.conventions` and SHALL NOT
 redefine any of the fields published by that module. The view
 SHALL reuse the variables-view-published highlight groups —
 including the full type-aware family
@@ -87,7 +90,7 @@ Error,Name,Meta}`) — and SHALL NOT introduce a parallel
 - **WHEN** static import audit runs against
   `lua/nvim-dapper/views/watches/`
 - **THEN** at least one file requires
-  `"nvim-dapper.views.variables.conventions"`
+  `"nvim-dapper.views.conventions"`
 
 #### Scenario: View does not redefine convention fields
 - **WHEN** static lint runs against
@@ -605,7 +608,7 @@ a no-op.
 ### Requirement: Jump-to-source defers to variables-view for child rows; no-ops on watch rows
 
 The view SHALL track the previously focused source window per
-the variables-view conventions module's `jump_to_source` field
+the view-conventions module's `jump_to_source` field
 and policy. For child rows inside an expanded watch (the
 variable-tree layer), `jump-to-source` SHALL follow the
 variables-view contract for that node verbatim. For top-level
@@ -737,7 +740,7 @@ A CI lint MUST reject the following from any file under
   `require("dap").session():request(command, args, callback)`;
 - local definitions of fields named `tree`, `actions`,
   `empty_states`, `loading`, `jump_to_source`, or `retry`
-  shaped to shadow the variables-view conventions surface;
+  shaped to shadow the view-conventions surface;
 - highlight-group definitions or `hi default link` calls
   whose group name begins with `DapperWatches`;
 - any call to `vim.fn.readfile`, `io.open`, `io.read`, or
@@ -778,3 +781,4 @@ The lint MUST also reject the presence of `vim.keymap.set`,
   reads the watches file via `vim.fn.readfile(path)`
 - **THEN** the lint step fails identifying the file and the
   disallowed call
+

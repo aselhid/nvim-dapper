@@ -22,7 +22,7 @@ variables-specific.
   `thread_changed`, `continued`, `session_terminated` (the canonical
   event-kind name exported by `lua/nvim-dapper/session/events.lua`).
   All other kinds are ignored.
-- Require `nvim-dapper.views.variables.conventions` for the
+- Require `nvim-dapper.views.conventions` for the
   tree/expand/empty/loading/jump-to-source/retry conventions and the
   shared `DapperVariables*` highlight groups. The stack view does NOT
   redefine these constants and does NOT introduce a parallel
@@ -40,8 +40,12 @@ variables-specific.
   re-focus the variables view. The mutator MUST NOT issue any DAP
   request — frame focus is a UI-level concept owned by the session
   manager (it already tracks the focused frame in `current_frame()`).
-  The manager's existing "No UI, no DAP request orchestration" rule
-  is unchanged.
+  Validation against valid frame ids is sourced from a new
+  manager-internal `after.stackTrace` listener that observes
+  `stackTrace` responses and projects them into a per-thread
+  known-frame set; no caller-side push API is introduced. The
+  manager's existing "No UI, no DAP request orchestration" rule
+  is unchanged (the listener observes — it does not issue requests).
 - Lazy / viewport-aware fetch: lazy `stackTrace` paging via
   `levels`/`startFrame`/`maxLevels`; `eager_window` default 20 frames,
   `page_size` 50; one in-flight request at a time (matches
@@ -60,7 +64,7 @@ variables-specific.
 - `stack-view`: the stack view as a registered consumer of the main
   panel — lazy `stackTrace` paging policy, threads-as-parents render
   shape, frame-source `jump-to-source`, the new `jump-to-frame`
-  named action, reuse of the variables-view conventions module, and
+  named action, reuse of the view-conventions module, and
   the standard subscriber-id / extmark-pool / event / CI-lint
   contracts.
 
@@ -68,16 +72,23 @@ variables-specific.
 
 - `dap-session-manager`: add a `focus_frame(frame_id)` UI-level
   mutator and the requirement that calling it dispatches a
-  `frame_changed` event with the new frame id; no DAP request is
-  issued by the manager (the existing "No UI, no DAP request
-  orchestration" rule is preserved).
+  `frame_changed` event with the new frame id; add a manager-
+  internal `after.stackTrace` listener (registered under the
+  manager's existing `LISTENER_KEY`) that projects observed
+  responses into a per-thread known-frame set used solely for
+  `focus_frame` validation; no DAP request is issued by the
+  manager (the existing "No UI, no DAP request orchestration"
+  rule is preserved).
 
 ## Coordination with sibling proposals
 
 This proposal ships alongside `add-watches-view` and
 `add-breakpoints-view`. This proposal's `dap-session-manager`
-delta adds `focus_frame` / `observe_frames` and does NOT
-change the event-stream kind set; `add-breakpoints-view`'s
+delta adds `focus_frame` plus an internal `after.stackTrace`
+listener that populates the manager's per-thread known-frame
+set; it does NOT change the event-stream kind set, and it
+introduces no caller-side push API onto the manager.
+`add-breakpoints-view`'s
 delta bumps the kind set from 10 to 11 by adding a `breakpoint`
 kind. The two deltas modify disjoint requirements but both
 touch the `MODIFIED Requirements: Typed event stream` block —
@@ -99,10 +110,14 @@ conflicts.
   `project.md` §3.5).
 - Reserves filetype `dapper-stack` (panel per-view-filetype
   convention).
-- Modifies the session-manager module to expose `focus_frame(...)`.
-  The manager's CI lints (no DAP requests, no UI work) are
-  unchanged: the new function only updates internal state and
-  dispatches an event.
+- Modifies the session-manager module to expose `focus_frame(...)`
+  and to register an internal `after.stackTrace` listener under the
+  manager's existing `LISTENER_KEY`. The listener populates a
+  per-thread known-frame set used solely for `focus_frame`
+  validation and dispatches no event. The manager's CI lints
+  (no DAP requests, no UI work) are unchanged: `focus_frame` only
+  updates internal state and dispatches an event, and the listener
+  only projects observation data into internal state.
 - Out of scope (explicit): cross-thread step-back affordances,
   variable values inline next to frame names, decorated source
   preview floats over frame rows, multi-pane "stack + variables

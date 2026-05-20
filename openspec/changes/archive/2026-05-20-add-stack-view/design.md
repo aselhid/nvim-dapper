@@ -36,7 +36,7 @@ variables-view:
 - Verifiable §3.4 compliance: tests assert `stackTrace` request
   counts on `stopped`/`frame_changed`/`thread_changed`, not just
   rendered output.
-- Proof that the variables-view conventions module survives reuse by
+- Proof that the view-conventions module survives reuse by
   a structurally different view — i.e. nothing variables-specific
   leaked into the supposedly-shared surface.
 - A `jump-to-frame` action that re-focuses the frame via the session
@@ -97,10 +97,16 @@ session.focus_frame(frame_id)
   of truth for live session state. The "No UI, no DAP request
   orchestration" requirement is preserved.
 - MUST raise a clear error if the supplied `frame_id` is not a frame
-  the manager has seen via a recent `stackTrace` response. The
-  manager does not need to maintain a full frame inventory; the
-  contract is "the caller has just rendered this frame id from a
-  real `stackTrace`, so it is a known live id." See Risks.
+  the manager has observed via its own internal `after.stackTrace`
+  listener for the focused thread. The known-frame set is
+  populated *by the manager*, not by callers — there is no
+  `observe_frames(...)` push helper. The pattern mirrors what
+  `add-breakpoints-view` already uses for `after.set*Breakpoints`
+  observation: the manager subscribes to `dap.listeners` under its
+  existing `LISTENER_KEY`, projects the response into internal
+  state, and consumes that state during validation. See the
+  "Internal observation of stackTrace responses" requirement in
+  the capability spec.
 
 **Alternative considered:** have the view re-emit a synthetic
 `frame_changed` event by re-entering the session manager's
@@ -113,6 +119,17 @@ stickiness, single source of truth) impossible to reason about.
 **Rejected:** `nvim-dap` exposes no Lua-callable frame mutator
 that fires its own listeners cleanly. The session manager is the
 right owner.
+
+**Alternative considered:** add an `observe_frames(thread_id, frame_ids)`
+helper so the view pushes observed frame ids into the manager.
+**Rejected:** the manager has historically been a one-way sink —
+it observes `nvim-dap`, dispatches events, and exposes pull
+accessors. A caller-side write surface (even a "narrow" one) sets
+a precedent every subsequent `focus_*` mutator would follow, and
+the manager's "single source of truth" role degrades into
+"shared mailbox." Observing `after.stackTrace` internally costs
+the same lines of code and preserves the existing direction of
+information flow.
 
 ### D2. Render shape: thread is the parent, frames are the children
 
@@ -234,16 +251,16 @@ field). No new mechanism.
 - **[Risk] `focus_frame(frame_id)` accepts any integer, including
   ids the manager has never observed.** A misbehaving caller could
   drive `current_frame()` into a junk state. → **Mitigation:** the
-  spec requires the manager to validate the id against the last
-  observed stack frame set for the focused thread and raise
-  otherwise. The manager does NOT pre-fetch frames; validation is
-  "is this id in the set the caller (the stack view) has just
-  rendered from a `stackTrace`?" — implemented by having the stack
-  view register frame ids it has observed via a small
-  `session.observe_frames(thread_id, frame_ids)` helper that
-  ride-alongs the new mutator. If `observe_frames` is too coupled,
-  fallback is to accept the id unconditionally and document the
-  contract on the caller.
+  spec requires the manager to validate the id against the per-
+  thread known-frame set it maintains via its own internal
+  `after.stackTrace` listener (per the "Internal observation of
+  stackTrace responses" requirement). The manager does NOT
+  pre-fetch frames and does NOT expose any caller-side push
+  helper; the set is populated as a side-effect of `dap.listeners`
+  observation, identical in shape to the `after.set*Breakpoints`
+  pattern `add-breakpoints-view` already uses. This preserves the
+  manager's "single source of truth" role: views read, dispatch a
+  write via `focus_frame`, and never inject observation data.
 
 - **[Risk] `jump-to-frame` followed instantly by a real
   `frame_changed` from `nvim-dap` (e.g. user presses `dap.down` at
@@ -265,15 +282,21 @@ field). No new mechanism.
   show a "Load more" affordance optimistically; if it shows zero
   remaining, the next page's empty response removes the row.
 
-- **[Risk] Adding `focus_frame` to the session manager increases
-  its surface area, edging toward "orchestration."** → **Mitigation:**
-  document `focus_frame` as a *state-mutation* API only — no DAP
-  request, no buffer work, no listener registration. The "No UI,
-  no DAP request orchestration" requirement is unchanged because
-  the manager already tracks focused-frame state internally; the
-  mutator simply makes that state writeable from Lua. If the
-  surface grows in future (e.g. `focus_thread`, `focus_session`),
-  a follow-up proposal must justify each addition the same way.
+- **[Risk] Adding `focus_frame` plus an `after.stackTrace` listener
+  to the session manager increases its surface area, edging toward
+  "orchestration."** → **Mitigation:** document `focus_frame` as a
+  *state-mutation* API only — no DAP request, no buffer work, no
+  side-effecting listener registration beyond observation. The
+  `after.stackTrace` listener is pure observation under the
+  manager's existing `LISTENER_KEY` and is structurally identical
+  to the `after.set*Breakpoints` listener `add-breakpoints-view`
+  adds. The "No UI, no DAP request orchestration" requirement is
+  unchanged because the manager already tracks focused-frame state
+  internally and already observes adapter chatter via
+  `dap.listeners`; this change just adds one more observation
+  point and one more mutator. If the surface grows in future
+  (e.g. `focus_thread`, `focus_session`), a follow-up proposal must
+  justify each addition the same way.
 
 ## Open Questions
 

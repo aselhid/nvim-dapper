@@ -33,8 +33,8 @@ The manager SHALL expose a single event stream whose payloads are tagged
 unions discriminated by a `kind` field. The kind set MUST include exactly
 `session_started`, `session_terminated`, `stopped`, `continued`,
 `thread_changed`, `frame_changed`, `focus_changed`, `output`,
-`adapter_failed`, and `attach_failed`. Every payload MUST carry a
-`session_id` field.
+`adapter_failed`, `attach_failed`, and `breakpoint`. Every payload MUST
+carry a `session_id` field.
 
 #### Scenario: Session lifecycle events fire in order
 - **WHEN** a debug session is launched, hits a breakpoint, is continued,
@@ -83,6 +83,33 @@ unions discriminated by a `kind` field. The kind set MUST include exactly
   `"exited"` when an `exited` event arrived with a non-zero exit code,
   `"terminated"` when only `terminated` arrived, `"exited+terminated"`
   when both arrived)
+
+#### Scenario: Breakpoint event signals a re-pull
+- **WHEN** any of the following occurs:
+  (a) the adapter fires an `event_breakpoint` event (focused
+      session is always non-nil in this case);
+  (b) the manager observes a successful response to a
+      `setBreakpoints`, `setFunctionBreakpoints`, or
+      `setExceptionBreakpoints` request issued against the focused
+      session;
+  (c) the manager seeds its initial breakpoint state at
+      `session_started` time (per the new "Breakpoint state tracking
+      and accessors" requirement);
+  (d) the user toggles a breakpoint via `nvim-dap`'s source-buffer
+      keymap with NO active session (the manager observes the
+      mutation by re-reading `require("dap.breakpoints").get()`
+      after `dap.toggle_breakpoint` returns — see "Breakpoint state
+      tracking and accessors")
+- **THEN** the manager dispatches exactly one event with
+  `kind = "breakpoint"` and a `session_id` field set to: the
+  focused session's id for cases (a)/(b)/(c); the sentinel value
+  `vim.NIL` for case (d) when no session is focused
+- **AND** the event payload carries no diff data — consumers re-pull
+  via `current_breakpoints()` / `current_function_breakpoints()` /
+  `current_exception_filters()`
+- **AND** consumers MUST treat `session_id == vim.NIL` as "no
+  active session" rather than as a missing field (preserving the
+  "Every payload MUST carry a `session_id` field" invariant)
 
 #### Scenario: Unknown event kinds are not introduced silently
 - **WHEN** a handler receives an event whose `kind` is not in the declared
@@ -379,10 +406,38 @@ and SHALL designate exactly one as *focused*. Focus MUST follow
 `stopped` event becomes focused; on focused-session termination, focus
 moves to another live session if one exists.
 
+For events whose payload conceptually has no originating session — at
+present only `breakpoint` events dispatched while no session is
+focused (per the "Breakpoint event signals a re-pull" scenario in
+this requirement set) — the manager SHALL set `session_id` to the
+sentinel value `vim.NIL` rather than `nil`. Consumers MUST treat
+`vim.NIL` as "no active session" rather than as a missing field, so
+the "Every payload MUST carry a `session_id` field" invariant of the
+typed event stream is preserved at the language level (the field is
+always present; only its value is the sentinel). All other event
+kinds (`session_started`, `session_terminated`, `stopped`,
+`continued`, `thread_changed`, `frame_changed`, `focus_changed`,
+`output`, `adapter_failed`, `attach_failed`) MUST carry a non-nil,
+non-`vim.NIL` `session_id` identifying the originating session.
+
 #### Scenario: Event payload includes session_id
-- **WHEN** any event is dispatched
-- **THEN** its payload's `session_id` field is non-nil and identifies the
-  originating session
+- **WHEN** any event is dispatched whose kind is one of
+  `session_started`, `session_terminated`, `stopped`, `continued`,
+  `thread_changed`, `frame_changed`, `focus_changed`, `output`,
+  `adapter_failed`, or `attach_failed`
+- **THEN** its payload's `session_id` field is non-nil, is not
+  `vim.NIL`, and identifies the originating session
+
+#### Scenario: Breakpoint event with no focused session uses vim.NIL
+- **WHEN** a `breakpoint` event is dispatched while no session is
+  focused (e.g. the user toggled a breakpoint via `nvim-dap`'s
+  source-buffer keymap with no active session)
+- **THEN** its payload's `session_id` field is present (the typed
+  event stream invariant is preserved)
+- **AND** its value is exactly `vim.NIL` (not `nil`, not an empty
+  string, not zero)
+- **AND** consumers reading the field observe a value distinguishable
+  from "field absent"
 
 #### Scenario: Focus shifts on stopped in another session
 - **WHEN** session `A` is focused and session `B` (already running) emits
@@ -477,4 +532,271 @@ not introduce a request-proxy API on the manager.
 - **THEN** the CI lint step fails identifying the file and the disallowed
   access (the narrow allowance is scoped to `lua/nvim-dapper/views/`
   only)
+
+### Requirement: Breakpoint state tracking and accessors
+
+The session manager SHALL track the current breakpoint state for the
+focused session and expose three synchronous pull accessors:
+
+- `current_breakpoints()` — array of source-breakpoint records of the
+  shape `{ id, source_path, line, column?, condition?, hit_condition?,
+  log_message?, enabled, verified, message? }`.
+- `current_function_breakpoints()` — array of function-breakpoint
+  records of the shape `{ id, name, condition?, hit_condition?,
+  enabled, verified, message? }`.
+- `current_exception_filters()` — array of exception-filter records
+  of the shape `{ filter_id, label, enabled, supports_condition,
+  condition? }`.
+
+The manager updates this state by:
+
+1. **Observing the adapter:** registering a `dap.listeners`
+   subscription for `event_breakpoint` and for the responses of
+   `setBreakpoints`, `setFunctionBreakpoints`, and
+   `setExceptionBreakpoints`. The manager's existing
+   `LISTENER_KEY` (currently `"nvim-dapper-session-manager"`,
+   used for the manager's existing `after.stackTrace` listener)
+   is reused for these new listeners; the manager keeps a single
+   listener-key namespace and adds entries to it.
+2. **Bootstrapping at session_started AND outside any session:**
+   the manager seeds initial state from `require("dap.breakpoints").get()`
+   (the canonical `nvim-dap` accessor returning the global
+   breakpoint table keyed by buffer number). The manager re-reads
+   this table whenever it needs to re-sync (at `session_started`,
+   at `session_terminated`, and when the panel mounts the
+   breakpoints view with no active session). There is no fallback
+   to "wait for the first event_breakpoint" — `dap.breakpoints` is
+   always synchronously readable. Function breakpoints come from
+   `require("dap.breakpoints").to_qf_list_function_breakpoints()`
+   or the equivalent accessor; exception filters are tracked via
+   the adapter's `capabilities.exceptionBreakpointFilters` plus the
+   current enabled set (which the manager maintains as it observes
+   `setExceptionBreakpoints` responses, since `nvim-dap` does not
+   expose a synchronous getter for this).
+
+The manager MUST update breakpoint state before dispatching the
+`breakpoint` event so a handler calling the accessors
+synchronously inside the event sees the new state (per the
+existing "Push and pull are synchronised" requirement).
+
+The "No UI, no DAP request orchestration" requirement is
+preserved: the manager only OBSERVES `dap.listeners` and does NOT
+issue any `setBreakpoints`/`setFunctionBreakpoints`/
+`setExceptionBreakpoints` request itself.
+
+#### Scenario: event_breakpoint dispatches a breakpoint event with updated state
+- **WHEN** the adapter fires an `event_breakpoint` carrying a
+  changed breakpoint id `7` with `verified = true`
+- **THEN** the manager updates its breakpoint state for id 7
+- **AND** dispatches exactly one event with
+  `kind = "breakpoint"` and the focused session's `session_id`
+- **AND** a handler calling `current_breakpoints()` synchronously
+  inside the event observes id 7 with `verified = true`
+
+#### Scenario: setBreakpoints response dispatches a breakpoint event
+- **WHEN** the manager observes a successful response to a
+  `setBreakpoints` request for source path `a.ts`
+- **THEN** the manager replaces its tracked source breakpoints
+  for `a.ts` with the response's payload
+- **AND** dispatches exactly one event with
+  `kind = "breakpoint"` and the focused session's `session_id`
+
+#### Scenario: Accessors return empty arrays before bootstrap completes
+- **WHEN** `session_started` has fired but no breakpoint
+  observation has yet reached the manager (no synchronous getter
+  available and no `event_breakpoint` arrived yet)
+- **THEN** all three accessors return empty arrays
+- **AND** no error is raised
+
+#### Scenario: Manager issues no DAP request for breakpoint tracking
+- **WHEN** an `event_breakpoint` arrives or a
+  `setBreakpoints`/`setFunctionBreakpoints`/`setExceptionBreakpoints`
+  response is observed
+- **THEN** the manager issues no DAP request of its own
+- **AND** no buffer is created
+- **AND** `nvim_create_namespace` is not called
+
+#### Scenario: Terminated leaves accessors with whatever nvim-dap holds globally
+- **WHEN** `session_terminated` fires
+- **THEN** the manager re-syncs its accessors by re-reading
+  `require("dap.breakpoints").get()` (which may still hold
+  user-armed breakpoints across the session boundary)
+- **AND** dispatches a `breakpoint` event reflecting the post-
+  termination state
+- **AND** the `breakpoint` event's `session_id` is set to
+  `vim.NIL` (the just-terminated session is no longer focused)
+
+### Requirement: UI-level focus_frame mutator
+
+The session manager SHALL expose a `focus_frame(frame_id)` function
+that mutates the manager's focused-frame state and dispatches a
+`frame_changed` event carrying the new `frame_id`. The function MUST
+NOT issue any DAP request — frame focus is a UI-level concept the
+manager already tracks via `current_frame()`; the mutator only makes
+that state writeable by callers (currently the stack view) that
+need to drive other views' frame-scoped fetches via the existing
+event stream.
+
+The function MUST:
+
+1. Validate that `frame_id` is one of the frame ids the manager has
+   most recently observed for the focused thread via its internal
+   `after.stackTrace` listener (per the "Internal observation of
+   stackTrace responses" requirement below). If `frame_id` is
+   unknown to the manager, the call MUST raise a clear error and
+   MUST NOT mutate state or dispatch any event.
+2. Be a no-op (return without raising, without dispatching) if the
+   `frame_id` is already the focused frame.
+3. Update the focused-frame state BEFORE dispatching the event,
+   per the existing "Push and pull are synchronised" requirement,
+   so that handlers calling `current_frame()` synchronously inside
+   the event see the new value.
+4. Dispatch exactly one `frame_changed` event whose `session_id`
+   matches `current_session()`, `thread_id` matches
+   `current_thread()`, and `frame_id` is the supplied value.
+
+`focus_frame` is the sole new write surface on the manager
+introduced by this capability. The manager does NOT expose any
+caller-side helper to push observed frame ids; the known-frame set
+is populated exclusively by the manager's own observation of
+`after.stackTrace` responses. This preserves the manager's existing
+role as the single source of truth for live session state — views
+read, dispatch a write via `focus_frame`, and never inject
+observation data.
+
+The "No UI, no DAP request orchestration" requirement is preserved:
+`focus_frame` does not issue any DAP request, does not create
+buffers or windows, and does not call `nvim_create_namespace`.
+
+#### Scenario: focus_frame mutates state and dispatches frame_changed
+- **WHEN** the focused thread T's most recently observed
+  `stackTrace` response (via the manager's internal listener)
+  contained frames {1, 2, 3}, the focused frame is currently 1, and
+  a caller invokes `session.focus_frame(2)`
+- **THEN** the manager updates its focused-frame state to 2
+- **AND** dispatches exactly one `frame_changed` event with
+  `frame_id = 2`, the same `session_id` and `thread_id` as before
+- **AND** a handler calling `current_frame()` synchronously inside
+  the event receives 2
+
+#### Scenario: focus_frame with unknown frame id raises
+- **WHEN** the manager's internal known-frame set for the focused
+  thread is `{1, 2, 3}` and a caller invokes
+  `session.focus_frame(99)`
+- **THEN** the call raises a clear error identifying that 99 is
+  not a known frame id for the focused thread
+- **AND** no event is dispatched
+- **AND** `current_frame()` is unchanged
+
+#### Scenario: focus_frame on the already-focused frame is a no-op
+- **WHEN** the focused frame is 2 and a caller invokes
+  `session.focus_frame(2)`
+- **THEN** no event is dispatched
+- **AND** `current_frame()` returns 2
+
+#### Scenario: focus_frame with nil raises
+- **WHEN** a caller invokes `session.focus_frame(nil)`
+- **THEN** the call raises a clear error identifying the missing
+  argument
+- **AND** no event is dispatched
+- **AND** `current_frame()` is unchanged
+
+#### Scenario: focus_frame does not issue DAP requests
+- **WHEN** `session.focus_frame(2)` is invoked
+- **THEN** no DAP request is observed (e.g. via the test stub's
+  request counter)
+- **AND** no buffer is created
+- **AND** `nvim_create_namespace` is not called
+
+### Requirement: Internal observation of stackTrace responses
+
+The session manager SHALL register a listener under its existing
+`LISTENER_KEY` (currently `"nvim-dapper-session-manager"`) for the
+`after.stackTrace` callback path on `dap.listeners`. The manager
+keeps a single listener-key namespace and adds entries to it; no
+second listener key is introduced. The listener:
+
+1. MUST project every successful `stackTrace` response into a
+   per-thread "known-frame set" indexed by the response's
+   `threadId` (the request argument), replacing any prior set for
+   that thread with the frame ids returned in the response.
+2. MUST NOT dispatch any event (the response is observation data,
+   not a state transition). The known-frame set is consumed
+   exclusively by `focus_frame`'s validation step; it is not
+   exposed via any pull accessor and is not part of any view's
+   data path.
+3. MUST NOT issue any DAP request, create any buffer, or call
+   `nvim_create_namespace`. The manager remains a pure
+   observe-and-dispatch module.
+4. MUST clear the known-frame set for a thread when the manager
+   dispatches `thread_changed` away from that thread (so a stale
+   set from a no-longer-focused thread cannot satisfy a
+   `focus_frame` validation against the wrong thread).
+5. MUST clear all known-frame sets on `session_terminated` for the
+   focused session, restoring the manager to its "no frames
+   observed yet" state.
+
+The "No UI, no DAP request orchestration" requirement is preserved:
+the listener observes — it never issues a request, even
+transitively. This mirrors the pattern already used by the manager
+for `after.set*Breakpoints` observation (see the
+`add-breakpoints-view` capability delta).
+
+#### Scenario: stackTrace response populates the known-frame set for its thread
+- **WHEN** a view issues
+  `dap.session():request("stackTrace", { threadId = T, startFrame = 0, levels = 20 }, cb)`
+  and the adapter responds with frames whose `id` fields are
+  `{101, 102, 103}`
+- **THEN** the manager's internal known-frame set for thread T
+  contains exactly `{101, 102, 103}` after the response is
+  observed
+- **AND** no event is dispatched by the listener itself
+- **AND** `focus_frame(101)`, `focus_frame(102)`, and
+  `focus_frame(103)` (when thread T is focused) each validate
+  successfully
+
+#### Scenario: Paged stackTrace response replaces the set for that thread
+- **WHEN** the most recent `stackTrace` response for thread T
+  contained frames `{101, 102, 103}` and a subsequent paged
+  response (e.g. `startFrame = 3, levels = 5`) returns frames
+  `{104, 105, 106, 107, 108}`
+- **THEN** the manager's known-frame set for thread T becomes
+  exactly the union of all currently-rendered frame ids the
+  manager has observed for that thread in the most recent
+  contiguous request sequence — at minimum `{104, 105, 106, 107,
+  108}`; implementations MAY accumulate prior pages (i.e.
+  `{101..108}`) so long as the set never contains stale ids from a
+  *previous* `stopped` cycle
+- **AND** the union is observable via test instrumentation (the
+  manager exposes no public accessor for this set; the test stub
+  may inspect internal state through the same private hook the
+  `_reset()` test pattern uses)
+
+#### Scenario: thread_changed clears the previous thread's known-frame set
+- **WHEN** the manager dispatches `thread_changed` such that thread
+  T is no longer the focused thread
+- **THEN** the manager's known-frame set for thread T is cleared
+- **AND** a subsequent `focus_frame(F)` (where F was previously a
+  valid frame of T) raises a clear error because no thread is
+  currently focused with F in its set
+
+#### Scenario: session_terminated clears all known-frame sets
+- **WHEN** the focused session terminates
+- **THEN** every per-thread known-frame set the manager held for
+  that session is cleared
+
+#### Scenario: Internal listener issues no DAP request or namespace work
+- **WHEN** the listener fires for any number of `stackTrace`
+  responses
+- **THEN** the manager issues no DAP request of its own
+- **AND** creates no buffer
+- **AND** does not call `nvim_create_namespace`
+
+#### Scenario: Listener registered under the existing LISTENER_KEY
+- **WHEN** static import audit runs against
+  `lua/nvim-dapper/session/`
+- **THEN** the `after.stackTrace` listener is registered under the
+  string key `"nvim-dapper-session-manager"` (the manager's
+  existing key)
+- **AND** no second listener-key namespace is introduced
 

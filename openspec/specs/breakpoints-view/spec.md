@@ -1,5 +1,8 @@
-## ADDED Requirements
+# breakpoints-view Specification
 
+## Purpose
+TBD - created by archiving change add-breakpoints-view. Update Purpose after archive.
+## Requirements
 ### Requirement: Registration with the main panel
 
 The breakpoints view SHALL register itself with the main panel via
@@ -81,11 +84,11 @@ separate proposal with its own concern namespace.
 - **AND** no file in that directory calls
   `vim.fn.sign_define` / `vim.fn.sign_place` / `vim.fn.sign_unplace`
 
-### Requirement: Reuses variables-view conventions module
+### Requirement: Reuses view-conventions module
 
 The view SHALL obtain tree/expand/empty-state/loading/jump-to-source/
 retry constants by requiring
-`nvim-dapper.views.variables.conventions` and SHALL NOT redefine any
+`nvim-dapper.views.conventions` and SHALL NOT redefine any
 of the fields published by that module. The view SHALL reuse the
 variables-view-published highlight groups (`DapperVariablesMeta`,
 `DapperVariablesName`, `DapperVariablesError`).
@@ -94,7 +97,7 @@ variables-view-published highlight groups (`DapperVariablesMeta`,
 - **WHEN** static import audit runs against
   `lua/nvim-dapper/views/breakpoints/`
 - **THEN** at least one file requires
-  `"nvim-dapper.views.variables.conventions"`
+  `"nvim-dapper.views.conventions"`
 
 #### Scenario: View does not redefine convention fields
 - **WHEN** static lint runs against
@@ -549,7 +552,7 @@ prompt; the §3.2 confirmation-flow requirement applies to
 The view SHALL track the window that had focus immediately before
 the user entered the panel window, applying the same
 `on_focus`/`on_blur` bookkeeping and fallback policy published in
-the variables-view conventions module's `jump_to_source` field.
+the view-conventions module's `jump_to_source` field.
 On `jump-to-source` over a source-breakpoint or
 function-breakpoint row, the view opens the row's source location
 in the validated candidate window, falling back to the first
@@ -687,7 +690,7 @@ A CI lint MUST reject the following from any file under
   scratch buffer;
 - local definitions of fields named `tree`, `actions`,
   `empty_states`, `loading`, `jump_to_source`, or `retry`
-  shaped to shadow the variables-view conventions surface;
+  shaped to shadow the view-conventions surface;
 - highlight-group definitions or `hi default link` calls whose
   group name begins with `DapperBreakpoints` and is not the
   exact name `DapperBreakpointsDisabled`;
@@ -731,3 +734,4 @@ The lint MUST also reject the presence of `vim.keymap.set`,
   calls `vim.keymap.set("n", "<CR>", ...)`
 - **THEN** the lint step fails identifying the file and the
   disallowed call
+

@@ -219,6 +219,115 @@ The following identifiers are reserved by the variables view
   exposed via `nvim-dapper.views.conventions.actions` and reused
   by sibling Group A views; `load-more` is view-local.
 
+The following identifiers are reserved by the watches view
+(`add-watches-view`) and MUST NOT be reused by other modules:
+
+- Session-manager subscriber id: `"watches-view"`.
+- Extmark-pool concern name: `"watches-view"`.
+- Filetype: `dapper-watches` (set by the panel from the view id).
+- Named actions published by the watches view module: the six universal
+  conventions (`expand`, `collapse`, `expand-all-children`,
+  `collapse-all-children`, `jump-to-source`, `retry`), `load-more` (paging
+  affordance for the child-tree layer), and three view-local human side-
+  effecting actions: `add-watch`, `remove-watch`, `edit-watch-expression`.
+- On-disk persistence file:
+  `<vim.fn.stdpath('data')>/nvim-dapper/watches.json` (schema
+  `{"version": 1, "watches": [<string>, ...]}`, atomic write via temp +
+  `vim.uv.fs_rename`). Tests redirect this path via
+  `require("nvim-dapper.views.watches")._set_persist_path(<temp>)` so
+  they never touch the user's real `stdpath('data')`.
+
+The following identifiers are reserved by the breakpoints view
+(`add-breakpoints-view`) and MUST NOT be reused by other modules:
+
+- Session-manager subscriber id: `"breakpoints-view"`.
+- Extmark-pool concern name: `"breakpoints-view"`.
+- Filetype: `dapper-breakpoints` (set by the panel from the view id).
+- Named actions published by the breakpoints view module: the six
+  universal conventions (`expand`, `collapse`, `expand-all-children`,
+  `collapse-all-children`, `jump-to-source`, `retry`) and three view-
+  local human side-effecting actions: `toggle-enabled`, `remove`,
+  `edit-condition`.
+- Highlight group: `DapperBreakpointsDisabled` (default-linked to
+  `Comment`). No other parallel `DapperBreakpoints*` group is permitted;
+  verified vs. unverified is rendered via glyphs and failed-to-verify
+  via `DapperVariablesError`.
+
+The following identifiers are reserved by the stack view
+(`add-stack-view`) and MUST NOT be reused by other modules:
+
+- Session-manager subscriber id: `"stack-view"`.
+- Extmark-pool concern name: `"stack-view"`.
+- Filetype: `dapper-stack` (set by the panel from the view id).
+- Named actions published by the stack view module: the six universal
+  conventions (`expand`, `collapse`, `expand-all-children`,
+  `collapse-all-children`, `jump-to-source`, `retry`), `load-more`
+  (paging affordance for deep stacks), and one view-local human
+  side-effecting action: `jump-to-frame` (focuses a frame in the session
+  manager so downstream views — chiefly `variables` — re-fetch).
+
+The stack view drives a new session-manager mutator,
+`session.focus_frame(frame_id)`, which is the **sole** caller-side write
+surface on the manager for UI-level frame focus. The mutator validates
+the supplied `frame_id` against a per-thread known-frame set the
+manager populates from its own internal `after.stackTrace` listener
+(registered under the existing `LISTENER_KEY`). No caller-side helper
+is exposed to push observed frame ids; the manager preserves its
+"single source of truth" role. `focus_frame` issues no DAP request and
+creates no buffer or namespace — it only updates focused-frame state
+and dispatches one `frame_changed` event, consistent with the manager's
+existing role.
+
+The breakpoints view models §3.4 differently from variables/stack/watches:
+the breakpoint *list itself* is read from the session manager's
+accessors (`current_breakpoints()` / `current_function_breakpoints()` /
+`current_exception_filters()`) — no DAP request is issued by the view to
+fetch the list. The view's `dap.session():request(...)` call sites are
+restricted to three side-effecting human actions
+(`setBreakpoints`/`setFunctionBreakpoints`/`setExceptionBreakpoints` for
+`toggle-enabled`, `remove`, `edit-condition`). Per `project.md` §3.2 the
+side-effecting actions are **human tools** invoked by an explicit user
+keybind — they do NOT present a confirmation prompt. The §3.2
+confirmation-flow requirement applies to *agent*-proposed side effects.
+
+The session-manager delta this proposal lands adds a `breakpoint` event
+kind to the typed event stream, plus the three accessors above. The
+manager observes (a) `event_breakpoint` arrivals, (b) `setBreakpoints`/
+`setFunctionBreakpoints`/`setExceptionBreakpoints` response listeners,
+and (c) seeds from `require("dap.breakpoints").get()` at
+`session_started`, `session_terminated`, and via the public
+`sync_breakpoints()` accessor for out-of-session keymap-driven
+mutations. The manager remains a pure state/event module: no DAP
+request orchestration is added.
+
+Breakpoints-view–specific CI lints (in addition to the shared view
+rules above):
+
+1. `breakpoints-no-parallel-hl` rejects any reference to a
+   `DapperBreakpoints*` group other than `DapperBreakpointsDisabled`.
+2. `breakpoints-no-fs-api` rejects `vim.fn.readfile`, `io.open`,
+   `io.read`, and `vim.fn.system` inside
+   `lua/nvim-dapper/views/breakpoints/`. The only permitted read path
+   is the async `vim.uv.fs_*` shape used by `preview.lua`.
+3. `breakpoints-no-signs` rejects `vim.fn.sign_define`,
+   `vim.fn.sign_place`, and `vim.fn.sign_unplace` inside
+   `lua/nvim-dapper/views/breakpoints/`. Source-buffer sign rendering
+   is the subject of the separate `add-breakpoints-signs` proposal,
+   which will own its own extmark-pool concern.
+
+Watches-view–specific CI lints (in addition to the shared view rules
+above):
+
+1. `watches-no-parallel-hl` rejects any reference to a highlight group
+   whose name begins with `DapperWatches`. Watches render values through
+   the shared `DapperVariables*` family installed by the conventions
+   module; a parallel family would split the type-aware visual surface.
+2. `watches-no-fs-api` rejects `vim.fn.readfile`, `io.open`, `io.read`,
+   and `vim.fn.system` inside `lua/nvim-dapper/views/watches/`. The only
+   permitted read/write path is the `vim.uv.fs_*` shape used by
+   `persist.lua`. The blanket ban exists because the lint cannot
+   statically tell which path is being read.
+
 The DAP-isolation lint is narrowed so that files under
 `lua/nvim-dapper/views/` MAY use the exact call shape
 `require("dap").session():request(<command>, <args>, <cb>)` to issue DAP
@@ -248,6 +357,61 @@ same harness (`tests/helpers/dap_stub.lua` + the mock session adapter)
 makes it cheap to add. Treat the integration spec as load-bearing: a
 regression there means a view started enumerating data the user
 didn't ask for.
+
+The **watches view** ships its §3.4 enforcement spec at
+`tests/views/watches/integration_spec.lua`. It drives the view through
+`setup({})` with a persisted 3-watch list → `stopped` (asserting exactly
+3 `evaluate` requests, all with `context = "watch"`) → `expand` on a
+watch whose evaluate result has `variablesReference > 0` (exactly 1
+`variables` request, page-sized to the configured `page_size`) →
+`load-more` on the synthetic affordance row (exactly 1 paged `variables`
+request) → `frame_changed` (3 fresh `evaluate` requests; the prior
+child-tree state is discarded, NOT refetched) → `add-watch` (exactly 1
+`evaluate` for the new slot, not a full-list re-evaluate) →
+`edit-watch-expression` (exactly 1 `evaluate` for the edited slot, with
+the prior child-tree state discarded) → `remove-watch` (zero DAP
+requests) → `continued` (zero DAP requests, values greyed) →
+`session_terminated` (zero DAP requests; with the default
+`clear_on_terminate = false` the last values remain visible but greyed).
+
+The two load-bearing differences from variables-view's §3.4 spec:
+
+1. The per-watch evaluation cost is O(N watches) per `stopped`/
+   `frame_changed`, not O(scopes). The serial-drain rule (one DAP
+   request in flight at a time) makes this acceptable for short
+   lists; users with very long watch lists must remove watches.
+2. List-mutation actions (`add-watch`, `remove-watch`,
+   `edit-watch-expression`) bump the generation counter even though
+   no session event fired. This is what makes the stale-response
+   rule cover the case where the user edits an expression while its
+   `evaluate` is in flight: the gen-old response is dropped at
+   completion time, exactly as it would be after a fresh `stopped`.
+
+The **stack view** ships its §3.4 enforcement spec at
+`tests/views/stack/integration_spec.lua`. It drives the view through
+`session_started` → `stopped` for thread T with 200 frames (exactly 1
+`stackTrace` request, `startFrame = 0`, `levels = eager_window`) →
+`load-more` on the synthetic affordance row (exactly 1 paged
+`stackTrace` request with `startFrame = next_offset`,
+`levels = page_size`) → `stopped` for a non-focused thread U while T is
+still stopped (zero `stackTrace` requests for U — non-focused threads
+auto-fetch only on `expand`) → `expand` on U's row (exactly 1
+`stackTrace` request for U) → `frame_changed` via
+`session.focus_frame(F)` to an in-page frame (zero `stackTrace`
+requests; emphasis moves) → `thread_changed` to U (exactly 1
+`stackTrace` request for U; previously focused thread's row collapses)
+→ `continued` (zero `stackTrace` requests; tree greyed) →
+`session_terminated` (zero `stackTrace` requests; tree cleared, the
+`no-session` empty state rendered).
+
+The stack-view §3.4 spec mirrors the variables-view canonical example
+in shape but watches for stack-specific traps: lookahead must never
+auto-expand a thread row (collapsed threads have no frames fetched), a
+`frame_changed` to a frame beyond the rendered eager-window must NOT
+trigger an auto-fetch (the user reveals the new frame via `load-more`),
+and the manager's internal `after.stackTrace` listener is the sole
+source of the per-thread known-frame set used by `focus_frame`
+validation — the view itself never pushes frame ids to the manager.
 
 ## Reserved Future Hook
 

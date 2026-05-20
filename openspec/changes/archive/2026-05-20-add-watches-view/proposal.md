@@ -32,7 +32,7 @@ adapter round-trip per pause, so the view also re-evaluates on
   `thread_changed` is implicitly handled because the focused
   frame changes when the focused thread does, and the manager
   dispatches `frame_changed` after `thread_changed`.)
-- Require `nvim-dapper.views.variables.conventions` for the
+- Require `nvim-dapper.views.conventions` for the
   tree/expand/empty/loading/jump-to-source/retry conventions and
   the shared `DapperVariables*` highlight groups (including the
   type-aware value-rendering groups — watches render values
@@ -75,7 +75,7 @@ adapter round-trip per pause, so the view also re-evaluates on
 ### Modified Capabilities
 
 (None.) The session manager exposes everything this view needs;
-the variables-view conventions module exposes everything the
+the view-conventions module exposes everything the
 view's tree rendering needs. No cross-spec delta is required.
 
 ## Coordination with sibling proposals

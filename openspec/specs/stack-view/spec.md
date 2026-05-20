@@ -1,5 +1,8 @@
-## ADDED Requirements
+# stack-view Specification
 
+## Purpose
+TBD - created by archiving change add-stack-view. Update Purpose after archive.
+## Requirements
 ### Requirement: Registration with the main panel
 
 The stack view SHALL register itself with the main panel via
@@ -67,11 +70,11 @@ load-more affordances). The view MUST NOT call
 - **THEN** no file in that directory calls
   `vim.api.nvim_create_namespace`
 
-### Requirement: Reuses variables-view conventions module
+### Requirement: Reuses view-conventions module
 
 The view SHALL obtain tree/expand/empty-state/loading/jump-to-source/
 retry constants by requiring
-`nvim-dapper.views.variables.conventions` and SHALL NOT redefine
+`nvim-dapper.views.conventions` and SHALL NOT redefine
 any of the fields published by that module. The view also SHALL
 use the variables-view-published highlight groups
 (`DapperVariablesMeta`, `DapperVariablesName`,
@@ -82,7 +85,7 @@ use the variables-view-published highlight groups
 - **WHEN** static import audit runs against
   `lua/nvim-dapper/views/stack/`
 - **THEN** at least one file requires
-  `"nvim-dapper.views.variables.conventions"`
+  `"nvim-dapper.views.conventions"`
 
 #### Scenario: View does not redefine convention fields
 - **WHEN** static lint runs against `lua/nvim-dapper/views/stack/`
@@ -519,7 +522,7 @@ error naming the missing action.
 The view SHALL track the window that had focus immediately before
 the user entered the panel window, applying the same
 `on_focus`/`on_blur` bookkeeping and fallback policy *described by*
-(not imported from) the variables-view conventions module's
+(not imported from) the view-conventions module's
 `jump_to_source` field. (The conventions module publishes the
 policy as data — glyphs, action names, fallback order — not as
 executable logic; each consuming view implements the bookkeeping
@@ -654,7 +657,7 @@ A CI lint MUST reject the following from any file under
   (enforced by the session-manager isolation lint);
 - local definitions of fields named `tree`, `actions`,
   `empty_states`, `loading`, `jump_to_source`, or `retry` shaped
-  to shadow the variables-view conventions surface (the view MUST
+  to shadow the view-conventions surface (the view MUST
   require the conventions module);
 - highlight-group definitions or `hi default link` calls whose
   group name begins with `DapperStack`.
@@ -690,3 +693,4 @@ The lint MUST also reject the presence of `vim.keymap.set`,
   the conventions module's surface
 - **THEN** the lint step fails identifying the file and the
   shadowed field
+
