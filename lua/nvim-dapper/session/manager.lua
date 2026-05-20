@@ -1111,9 +1111,17 @@ local function install_listeners()
   -- Verified hook: nvim-dap fires after.stackTrace after processing a
   -- stackTrace response, which updates session.current_frame.
 
-  dap.listeners.after.stackTrace[LISTENER_KEY] = function(session, body, request_args)
+  dap.listeners.after.stackTrace[LISTENER_KEY] = function(session, err, body, request_args)
     local sid = get_session_id(session)
     if not sessions[sid] then return end
+
+    if err ~= nil then
+      vim.notify(
+        "[nvim-dapper.session] stackTrace failed: " .. tostring(err.message or err),
+        vim.log.levels.WARN
+      )
+      return
+    end
 
     local new_frame_id = session.current_frame and session.current_frame.id or nil
     maybe_emit_frame_changed(sid, new_frame_id)
@@ -1144,9 +1152,21 @@ local function install_listeners()
 
   -- ── after.disconnect (tasks 3.2 + 3.6 connection_closed_pre_init) ─────────
 
-  dap.listeners.after.disconnect[LISTENER_KEY] = function(session, body)
+  dap.listeners.after.disconnect[LISTENER_KEY] = function(session, err, body, _request_args)
     local sid = get_session_id(session)
     if not sessions[sid] then return end
+
+    if err ~= nil then
+      vim.notify(
+        "[nvim-dapper.session] disconnect failed: " .. tostring(err.message or err),
+        vim.log.levels.WARN
+      )
+      -- The remote session is gone whether or not the ack succeeded; route
+      -- removal through the normal termination pipeline rather than the
+      -- pre-init or schedule_termination branches below.
+      schedule_termination(sid, "terminated", nil)
+      return
+    end
 
     local entry = sessions[sid]
     if not entry.initialized then
@@ -1182,14 +1202,16 @@ local function install_listeners()
 
   -- ── after.setBreakpoints (add-breakpoints-view §2.2 / §2.5) ───────────────
 
-  dap.listeners.after.setBreakpoints[LISTENER_KEY] = function(session, body, request_args)
+  dap.listeners.after.setBreakpoints[LISTENER_KEY] = function(session, err, body, request_args)
     local sid = get_session_id(session)
     if not sessions[sid] then return end
-    -- nvim-dap's after.<command>[KEY] signature is `function(session, body)`
-    -- where `body` is the response payload. The original request args are
-    -- not passed; they're carried on `session.current_breakpoints` or
-    -- equivalent in some nvim-dap versions. We accept an optional 3rd arg
-    -- defensively for forward-compat.
+    if err ~= nil then
+      vim.notify(
+        "[nvim-dapper.session] setBreakpoints failed: " .. tostring(err.message or err),
+        vim.log.levels.WARN
+      )
+      return
+    end
     local path = request_args and request_args.source and request_args.source.path or nil
     if path == nil and body and body.source and body.source.path then
       path = body.source.path
@@ -1202,18 +1224,32 @@ local function install_listeners()
 
   -- ── after.setFunctionBreakpoints ──────────────────────────────────────────
 
-  dap.listeners.after.setFunctionBreakpoints[LISTENER_KEY] = function(session, body, request_args)
+  dap.listeners.after.setFunctionBreakpoints[LISTENER_KEY] = function(session, err, body, request_args)
     local sid = get_session_id(session)
     if not sessions[sid] then return end
+    if err ~= nil then
+      vim.notify(
+        "[nvim-dapper.session] setFunctionBreakpoints failed: " .. tostring(err.message or err),
+        vim.log.levels.WARN
+      )
+      return
+    end
     project_set_function_breakpoints_response(request_args, body)
     dispatch_breakpoint()
   end
 
   -- ── after.setExceptionBreakpoints ─────────────────────────────────────────
 
-  dap.listeners.after.setExceptionBreakpoints[LISTENER_KEY] = function(session, _body, request_args)
+  dap.listeners.after.setExceptionBreakpoints[LISTENER_KEY] = function(session, err, _body, request_args)
     local sid = get_session_id(session)
     if not sessions[sid] then return end
+    if err ~= nil then
+      vim.notify(
+        "[nvim-dapper.session] setExceptionBreakpoints failed: " .. tostring(err.message or err),
+        vim.log.levels.WARN
+      )
+      return
+    end
     project_set_exception_breakpoints_request(request_args)
     reseed_exception_filters()
     dispatch_breakpoint()
@@ -1221,24 +1257,16 @@ local function install_listeners()
 
   -- ── after.attach: attach_error_response (task 3.6) ───────────────────────
 
-  dap.listeners.after.attach[LISTENER_KEY] = function(session, body)
+  dap.listeners.after.attach[LISTENER_KEY] = function(session, err, _body, _request_args)
     local sid = get_session_id(session)
     if not sessions[sid] then return end
 
-    if body and body.error then
-      -- Mirror the disconnect-pre-init branch: cancel the init_timeout_timer
-      -- so it cannot fire a spurious second adapter_failed event, then drop
-      -- the entry before dispatch so pull accessors reflect the terminal state.
-      local entry = sessions[sid]
-      cancel_timer(entry.init_timeout_timer)
-      entry.init_timeout_timer = nil
-      sessions[sid] = nil
-      dispatch(events.make(events.ATTACH_FAILED, {
-        session_id = sid,
-        reason     = "attach_error_response",
-        text       = tostring(body.error.message or body.error),
-        data       = body,
-      }))
+    if err ~= nil then
+      vim.notify(
+        "[nvim-dapper.session] attach failed: " .. tostring(err.message or err),
+        vim.log.levels.WARN
+      )
+      return
     end
   end
 end

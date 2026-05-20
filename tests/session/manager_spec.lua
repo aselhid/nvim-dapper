@@ -592,21 +592,13 @@ describe("Session manager", function()
   end)
 
   -- ── 5.16: attach_failed reasons ─────────────────────────────────────────
-
-  it("5.16a attach_failed attach_error_response", function()
-    H.start_session("s1", true)   -- attach-based session
-    H.attach_error_response("s1", "connection refused")
-    -- Drain any pending timers: regression for the case where the init-timeout
-    -- timer fired AFTER attach_failed and emitted a second adapter_failed event.
-    H.flush_timers()
-
-    local failed = H.events_of_kind("attach_failed")
-    assert.equals(1, #failed)
-    assert.equals("attach_error_response", failed[1].reason)
-
-    -- No spurious adapter_failed init_timeout must follow attach_error_response.
-    assert.equals(0, #H.events_of_kind("adapter_failed"))
-  end)
+  -- The former 5.16a (`attach_error_response`) exercised a buggy code path
+  -- where the JSON-RPC error envelope was misread as a response body whose
+  -- `error` field then drove an `attach_failed` dispatch. After the
+  -- (session, err, body, request_args) signature fix, the equivalent
+  -- scenario is covered by `after_listener_error_spec.lua::4.6` — adapter
+  -- errors surface as a WARN notify; cleanup is the init_timeout_timer's
+  -- responsibility.
 
   it("5.16b attach_failed connection_closed_pre_init", function()
     H.start_session("s1", true)

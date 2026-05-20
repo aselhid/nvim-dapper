@@ -110,11 +110,26 @@ end
 
 -- ─── Fire listener helpers ────────────────────────────────────────────────────
 
-local function fire(side, event_name, session_obj, body, request_args)
+-- nvim-dap dispatches event listeners (`after.event_*`, `before.event_*`)
+-- as `(session, body)` and request-response listeners (`after.<command>`,
+-- `before.<command>`) as `(session, err, body, request_args)`. The shape
+-- depends on the event_name prefix, not the side. `err` defaults to nil
+-- for success-path helpers; pass non-nil via the dedicated error-path
+-- helpers below.
+local function fire(side, event_name, session_obj, body, request_args, err)
   local tbl = mock_dap.listeners[side][event_name]
   if not tbl then return end
+  -- after.<command> (request-response) uses the four-arg shape; everything
+  -- else (after.event_*, before.<command>, before.event_*) uses the legacy
+  -- two-arg shape per nvim-dap's real dispatcher.
+  local is_event = event_name:sub(1, 6) == "event_"
+  local new_shape = (side == "after") and not is_event
   for _, fn in pairs(tbl) do
-    fn(session_obj, body, request_args)
+    if new_shape then
+      fn(session_obj, err, body, request_args)
+    else
+      fn(session_obj, body)
+    end
   end
 end
 
@@ -346,13 +361,6 @@ function M.adapter_spawn_fail(id, text)
   M.flush_timers()
 end
 
----Simulate attach response with error.
-function M.attach_error_response(id, text)
-  local obj = session_objects[id]
-  assert(obj, "unknown session: " .. tostring(id))
-  fire("after", "attach", obj, { error = { message = text } })
-end
-
 ---Fire after.stackTrace with the supplied request args + response body.
 ---Used by add-stack-view §2 tests to drive the manager's internal
 ---known-frame projection without needing a real stackTrace round-trip.
@@ -396,6 +404,50 @@ function M.fire_set_exception_breakpoints_response(id, request_args, response_bo
   local obj = session_objects[id]
   assert(obj, "unknown session: " .. tostring(id))
   fire("after", "setExceptionBreakpoints", obj, response_body, request_args)
+end
+
+-- ─── Error-path fire helpers (request-response listeners) ────────────────────
+-- nvim-dap delivers a non-nil `err` table on the second positional when a
+-- request fails. These helpers drive that path so the manager's
+-- WARN-and-early-return branch is reachable from tests.
+
+---@param id string
+---@param request_args table  { source = { path = "..." }, breakpoints = { ... } }
+---@param err table           { message = "..." } (or anything stringifiable)
+function M.fire_set_breakpoints_error(id, request_args, err)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "setBreakpoints", obj, nil, request_args, err)
+end
+
+function M.fire_set_function_breakpoints_error(id, request_args, err)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "setFunctionBreakpoints", obj, nil, request_args, err)
+end
+
+function M.fire_set_exception_breakpoints_error(id, request_args, err)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "setExceptionBreakpoints", obj, nil, request_args, err)
+end
+
+function M.fire_stack_trace_error(id, request_args, err)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "stackTrace", obj, nil, request_args, err)
+end
+
+function M.fire_disconnect_error(id, err)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "disconnect", obj, nil, nil, err)
+end
+
+function M.fire_attach_error(id, err)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "attach", obj, nil, nil, err)
 end
 
 ---Install a stub `dap.breakpoints` module accessible via
