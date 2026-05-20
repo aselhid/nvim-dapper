@@ -3,12 +3,9 @@
 
 local H = require("tests.session.mock_adapter")
 local events = require("nvim-dapper.session.events")
+local non_bp = require("tests.helpers.non_bp_event_recorder")
 
-local function kinds(recorded)
-  local out = {}
-  for _, e in ipairs(recorded) do table.insert(out, e.kind) end
-  return out
-end
+local kinds = non_bp.kinds
 
 describe("Session manager", function()
   before_each(function()
@@ -417,11 +414,14 @@ describe("Session manager", function()
   it("5.12 subscribe+unsubscribe 100x leaves exactly one invocation", function()
     local mgr = require("nvim-dapper.session.manager")
     local count = 0
+    local handler = non_bp.skip_bp(function(_e)
+      count = count + 1
+    end)
     for _ = 1, 100 do
-      mgr.subscribe("cycling-view", function() count = count + 1 end)
+      mgr.subscribe("cycling-view", handler)
       mgr.unsubscribe("cycling-view")
     end
-    mgr.subscribe("cycling-view", function() count = count + 1 end)
+    mgr.subscribe("cycling-view", handler)
 
     H.start_session("s1")
     H.init_session("s1")
@@ -473,9 +473,9 @@ describe("Session manager", function()
 
     mgr.subscribe("early", function(e)
       if e.kind == "session_started" then
-        mgr.subscribe("late-joiner", function()
+        mgr.subscribe("late-joiner", non_bp.skip_bp(function(_ev)
           late_count = late_count + 1
-        end)
+        end))
       end
     end)
 
@@ -524,7 +524,9 @@ describe("Session manager", function()
     local old_count = 0
     local new_count = 0
 
-    local function new_handler() new_count = new_count + 1 end
+    local new_handler = non_bp.skip_bp(function(_ev)
+      new_count = new_count + 1
+    end)
 
     mgr.subscribe("swap", function(e)
       if e.kind == "session_started" then

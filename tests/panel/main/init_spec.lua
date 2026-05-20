@@ -5,6 +5,7 @@
 --     -c "qa!"
 
 local H = require("tests.session.mock_adapter")
+local non_bp = require("tests.helpers.non_bp_event_recorder")
 
 local function reload_panel()
   package.loaded["nvim-dapper.panel.main"] = nil
@@ -375,11 +376,14 @@ describe("panel.main", function()
 
   it("12.8.1 mounted views receive events in registration order", function()
     local seen = {}
+    local function record(_, ev, view_id)
+      seen[#seen + 1] = view_id .. ":" .. ev.kind
+    end
     panel.register_view(make_spec("a", "A", {
-      on_session_event = function(_, ev) seen[#seen + 1] = "a:" .. ev.kind end,
+      on_session_event = non_bp.skip_bp(function(buf, ev) record(buf, ev, "a") end),
     }))
     panel.register_view(make_spec("b", "B", {
-      on_session_event = function(_, ev) seen[#seen + 1] = "b:" .. ev.kind end,
+      on_session_event = non_bp.skip_bp(function(buf, ev) record(buf, ev, "b") end),
     }))
     panel.open()             -- mounts a
     panel.show_view("b")     -- mounts b
@@ -420,7 +424,9 @@ describe("panel.main", function()
   it("12.8.4 repeated setup does not stack subscriptions", function()
     local n = 0
     panel.register_view(make_spec("a", "A", {
-      on_session_event = function() n = n + 1 end,
+      on_session_event = non_bp.skip_bp(function(_, _ev)
+        n = n + 1
+      end),
     }))
     panel.open()
     panel.setup({}); panel.setup({})  -- repeated, should remain one sub
@@ -446,12 +452,12 @@ describe("panel.main", function()
   it("12.8.6 snapshot iteration: mid-dispatch register_view does not crash", function()
     local a_calls = 0
     panel.register_view(make_spec("a", "A", {
-      on_session_event = function()
+      on_session_event = non_bp.skip_bp(function(_, _ev)
         a_calls = a_calls + 1
         if a_calls == 1 then
           panel.register_view(make_spec("z"))
         end
-      end,
+      end),
     }))
     panel.open()
     assert.has_no.errors(function()

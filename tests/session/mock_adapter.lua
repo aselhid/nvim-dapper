@@ -30,6 +30,8 @@ local function make_mock_dap()
       "event_initialized", "event_stopped", "event_continued", "event_exited",
       "event_terminated", "event_thread", "event_output",
       "stackTrace", "disconnect", "attach", "launch",
+      "event_breakpoint",
+      "setBreakpoints", "setFunctionBreakpoints", "setExceptionBreakpoints",
     }) do
       d.listeners[side][ev] = {}
     end
@@ -108,11 +110,11 @@ end
 
 -- ─── Fire listener helpers ────────────────────────────────────────────────────
 
-local function fire(side, event_name, session_obj, body)
+local function fire(side, event_name, session_obj, body, request_args)
   local tbl = mock_dap.listeners[side][event_name]
   if not tbl then return end
   for _, fn in pairs(tbl) do
-    fn(session_obj, body)
+    fn(session_obj, body, request_args)
   end
 end
 
@@ -349,6 +351,68 @@ function M.attach_error_response(id, text)
   local obj = session_objects[id]
   assert(obj, "unknown session: " .. tostring(id))
   fire("after", "attach", obj, { error = { message = text } })
+end
+
+---Fire after.stackTrace with the supplied request args + response body.
+---Used by add-stack-view §2 tests to drive the manager's internal
+---known-frame projection without needing a real stackTrace round-trip.
+---@param id string
+---@param request_args table   { threadId, startFrame, levels }
+---@param response_body table  { stackFrames = { ... }, totalFrames? }
+function M.fire_stack_trace_response(id, request_args, response_body)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "stackTrace", obj, response_body, request_args)
+end
+
+---Fire after.event_breakpoint for `session_id` with the supplied body.
+---@param id string
+---@param body table  { reason = "new"|"changed"|"removed", breakpoint = {...} }
+function M.fire_event_breakpoint(id, body)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "event_breakpoint", obj, body)
+end
+
+---Fire after.setBreakpoints with both the request args and the response body.
+---@param id string
+---@param request_args table  { source = { path = "..." }, breakpoints = { ... } }
+---@param response_body table { breakpoints = { ... } }
+function M.fire_set_breakpoints_response(id, request_args, response_body)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "setBreakpoints", obj, response_body, request_args)
+end
+
+---Fire after.setFunctionBreakpoints with both the request args and the response.
+function M.fire_set_function_breakpoints_response(id, request_args, response_body)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "setFunctionBreakpoints", obj, response_body, request_args)
+end
+
+---Fire after.setExceptionBreakpoints with both the request args and the response.
+function M.fire_set_exception_breakpoints_response(id, request_args, response_body)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "setExceptionBreakpoints", obj, response_body, request_args)
+end
+
+---Install a stub `dap.breakpoints` module accessible via
+---`require("dap.breakpoints").get()`. The stub returns `by_buf` (a table
+---keyed by buffer number) verbatim. Tests can update the stub between
+---events.
+---@param by_buf table  { [bufnr] = { { line, ... }, ... } }
+function M.install_dap_breakpoints_stub(by_buf, opts)
+  opts = opts or {}
+  package.loaded["dap.breakpoints"] = {
+    get = function() return by_buf or {} end,
+    get_function_breakpoints = function() return opts.function_breakpoints or {} end,
+  }
+end
+
+function M.uninstall_dap_breakpoints_stub()
+  package.loaded["dap.breakpoints"] = nil
 end
 
 ---Simulate a child session started via startDebugging.

@@ -1,0 +1,195 @@
+-- §9 side-effecting action tests for the breakpoints view.
+
+local H = require("tests.session.mock_adapter")
+local dap_stub = require("tests.helpers.dap_stub")
+local reload_breakpoints = require("tests.helpers.reload_breakpoints")
+
+local function fresh()
+  H.reset()
+  H.setup()
+  H.install_dap_breakpoints_stub({})
+  reload_breakpoints.reload()
+  local panel = require("nvim-dapper.panel.main")
+  panel.setup({})
+  local pool = require("nvim-dapper.extmark_pool")
+  pcall(pool._reset)
+  return panel
+end
+
+---Seed the manager with a specific tracked source breakpoint by firing
+---`after.setBreakpoints` with the matching request/response.
+local function arm_source_bp(session_id, path, line, id, opts)
+  opts = opts or {}
+  H.fire_set_breakpoints_response(session_id,
+    { source = { path = path }, breakpoints = { { line = line, condition = opts.condition } } },
+    { breakpoints = { { id = id, verified = true, line = line } } }
+  )
+end
+
+describe("breakpoints-view mutations", function()
+  local panel, view
+
+  after_each(function()
+    pcall(function() if view then view._reset() end end)
+    pcall(function() if panel then panel._reset() end end)
+    pcall(dap_stub.uninstall)
+    pcall(H.uninstall_dap_breakpoints_stub)
+    pcall(H.teardown)
+  end)
+
+  it("9.6 toggle-enabled issues exactly one setBreakpoints request", function()
+    panel = fresh()
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.init_session("s1")
+    arm_source_bp("s1", "/tmp/a.ts", 10, 1)
+    -- Build a row at the cursor position via ctx.row.
+    local row = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 1, source_path = "/tmp/a.ts", line = 10, enabled = true },
+    }
+    view.dispatch("toggle-enabled", { row = row })
+    assert.equals(1, dap_stub.count("setBreakpoints"))
+    -- The issued request inverts `enabled`; with enabled=false, the row
+    -- is dropped from the request body.
+    local calls = dap_stub.calls()
+    local last = calls[#calls]
+    assert.equals("/tmp/a.ts", last.args.source.path)
+    assert.equals(0, #last.args.breakpoints)  -- row excluded because enabled=false
+  end)
+
+  it("9.7 remove issues exactly one setBreakpoints request with row excluded", function()
+    panel = fresh()
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.init_session("s1")
+    arm_source_bp("s1", "/tmp/a.ts", 10, 1)
+    arm_source_bp("s1", "/tmp/a.ts", 20, 2)
+    -- Wait, arm_source_bp fires setBreakpoints which replaces the path; the second call
+    -- replaces id=1 with id=2. Adjust: pass both at once.
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = "/tmp/a.ts" }, breakpoints = { { line = 10 }, { line = 20 } } },
+      { breakpoints = { { id = 1, verified = true, line = 10 }, { id = 2, verified = true, line = 20 } } }
+    )
+    local before = dap_stub.count("setBreakpoints")
+    local row = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 1, source_path = "/tmp/a.ts", line = 10, enabled = true },
+    }
+    view.dispatch("remove", { row = row })
+    assert.equals(before + 1, dap_stub.count("setBreakpoints"))
+    local last = dap_stub.calls()[#dap_stub.calls()]
+    -- Only line=20 should remain.
+    assert.equals(1, #last.args.breakpoints)
+    assert.equals(20, last.args.breakpoints[1].line)
+  end)
+
+  it("9.8 edit-condition non-empty issues setBreakpoints with new condition", function()
+    panel = fresh()
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = "/tmp/a.ts" }, breakpoints = { { line = 10 } } },
+      { breakpoints = { { id = 1, verified = true, line = 10 } } }
+    )
+    local before = dap_stub.count("setBreakpoints")
+    local row = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 1, source_path = "/tmp/a.ts", line = 10, enabled = true },
+    }
+    view.dispatch("edit-condition", { row = row, expression = "x > 5" })
+    assert.equals(before + 1, dap_stub.count("setBreakpoints"))
+    local last = dap_stub.calls()[#dap_stub.calls()]
+    assert.equals("x > 5", last.args.breakpoints[1].condition)
+  end)
+
+  it("9.8 edit-condition empty input clears the condition", function()
+    panel = fresh()
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = "/tmp/a.ts" }, breakpoints = { { line = 10, condition = "old" } } },
+      { breakpoints = { { id = 1, verified = true, line = 10 } } }
+    )
+    local before = dap_stub.count("setBreakpoints")
+    local row = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 1, source_path = "/tmp/a.ts", line = 10, enabled = true, condition = "old" },
+    }
+    view.dispatch("edit-condition", { row = row, expression = "" })
+    assert.equals(before + 1, dap_stub.count("setBreakpoints"))
+    local last = dap_stub.calls()[#dap_stub.calls()]
+    assert.is_nil(last.args.breakpoints[1].condition)
+  end)
+
+  it("9.9 with no active session each action notifies and issues zero requests", function()
+    panel = fresh()
+    dap_stub.install({ active = false })
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    local notified = {}
+    local orig_notify = vim.notify
+    vim.notify = function(msg, level) notified[#notified + 1] = { msg, level } end
+
+    local row = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 1, source_path = "/tmp/a.ts", line = 10, enabled = true },
+    }
+    view.dispatch("toggle-enabled", { row = row })
+    view.dispatch("remove", { row = row })
+    view.dispatch("edit-condition", { row = row, expression = "x" })
+
+    vim.notify = orig_notify
+
+    assert.is_true(#notified >= 3)
+    assert.equals(0, dap_stub.count("setBreakpoints"))
+  end)
+
+  it("9.12 rapid toggle on two rows queues serially (≤1 in flight)", function()
+    panel = fresh()
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = "/tmp/a.ts" }, breakpoints = { { line = 10 }, { line = 20 } } },
+      { breakpoints = { { id = 1, verified = true, line = 10 }, { id = 2, verified = true, line = 20 } } }
+    )
+    -- Important: prevent the stub from auto-completing the request so we
+    -- can observe the in-flight state.
+    -- The stub fires queued responses synchronously inside request(); to make
+    -- requests "pending" we just don't queue any response (cb stays pending).
+    local before = dap_stub.count("setBreakpoints")
+    local row1 = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 1, source_path = "/tmp/a.ts", line = 10, enabled = true },
+    }
+    local row2 = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 2, source_path = "/tmp/a.ts", line = 20, enabled = true },
+    }
+    view.dispatch("toggle-enabled", { row = row1 })
+    view.dispatch("toggle-enabled", { row = row2 })
+    -- Only one request in flight at a time: the second action is queued.
+    assert.equals(before + 1, dap_stub.count("setBreakpoints"))
+    local _, in_flight = view._queue_depth()
+    assert.is_true(in_flight)
+  end)
+end)

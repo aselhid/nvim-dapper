@@ -27,6 +27,22 @@ local next_session_seq = 0
 
 local LISTENER_KEY = "nvim-dapper-session-manager"
 
+-- Forward declarations for breakpoint-state helpers defined later in this
+-- file. `fire_session_terminated` (defined above the helpers) needs to
+-- call them on session termination to re-sync from `dap.breakpoints` and
+-- dispatch a final `breakpoint` event with `session_id = vim.NIL`.
+local reseed_source_breakpoints
+local reseed_function_breakpoints
+local reseed_exception_filters
+local dispatch_breakpoint
+
+-- Forward declarations for add-stack-view §2 known-frame helpers. The
+-- thread_changed and session_terminated dispatch sites (defined above
+-- the helper bodies) need to clear the relevant sets before
+-- dispatching.
+local clear_known_frames_for_thread
+local clear_all_known_frames
+
 -- ─── Internal helpers ────────────────────────────────────────────────────────
 
 ---Cancel a pending timer handle if it has not yet fired.  Accepts either a
@@ -310,6 +326,10 @@ local function handle_stopped(session_id, thread_id, frame_id, reason, raw_body)
       reason     = reason,
       data       = raw_body,
     }))
+    -- add-stack-view §2.5: clear the previous thread's known-frame set
+    -- before dispatching so a `focus_frame` validation inside the
+    -- thread_changed handler cannot satisfy against the wrong thread.
+    clear_known_frames_for_thread(prev_focused)
     dispatch(events.make(events.THREAD_CHANGED, {
       session_id        = session_id,
       thread_id         = thread_id,
@@ -390,6 +410,8 @@ local function handle_thread_exited(session_id, thread_id)
     entry.last_frame_id_seen = nil
   end
 
+  -- add-stack-view §2.5: clear the previous thread's known-frame set.
+  clear_known_frames_for_thread(prev_focused)
   dispatch(events.make(events.THREAD_CHANGED, {
     session_id         = session_id,
     thread_id          = next_thread,
@@ -447,11 +469,27 @@ local function fire_session_terminated(session_id)
     focused_session_id = pick_next_focused_session()
   end
 
+  -- add-stack-view §2.5: clear every per-thread known-frame set for
+  -- the terminating focused session before dispatching so handlers
+  -- inside the dispatch can rely on a clean slate.
+  if was_focused then
+    clear_all_known_frames()
+  end
+
   dispatch(events.make(events.SESSION_TERMINATED, {
     session_id = session_id,
     reason     = reason,
     text       = text,
   }))
+
+  -- add-breakpoints-view §2.5 / D8: re-sync breakpoint state from the
+  -- canonical `dap.breakpoints` accessor (which survives session
+  -- termination), then dispatch a `breakpoint` event whose `session_id`
+  -- is `vim.NIL` if no session remains focused.
+  reseed_source_breakpoints()
+  reseed_function_breakpoints()
+  reseed_exception_filters()
+  dispatch_breakpoint()
 
   -- Only fire focus_changed when focus actually moved to another live session.
   -- When the last session terminates, focus becomes nil — that is implied by
@@ -487,6 +525,393 @@ local function schedule_termination(session_id, path, exit_code)
   end, 50)
 end
 
+-- ─── Per-thread known-frame tracking (add-stack-view §2) ───────────────────
+--
+-- The manager observes `after.stackTrace` responses (under the same
+-- LISTENER_KEY used for breakpoint observation) and projects the returned
+-- frame ids into a per-thread `known_frames` set. This set is the sole
+-- source of truth used by `focus_frame(frame_id)` validation. The
+-- listener dispatches no event and issues no DAP request; it is pure
+-- observation.
+--
+-- The set is keyed by thread_id (DAP `threadId` from the `stackTrace`
+-- request args), with values `{ [frame_id] = true, ... }`. A paged
+-- response accumulates frame ids into the existing set so a later
+-- `focus_frame` against any previously-fetched frame still validates;
+-- the set is cleared per-thread on `thread_changed` (away from that
+-- thread) and globally on `session_terminated` for the focused session.
+
+---@type table<integer, table<integer, boolean>>   thread_id -> set of frame ids
+local known_frames = {}
+
+clear_known_frames_for_thread = function(thread_id)
+  if thread_id == nil then return end
+  known_frames[thread_id] = nil
+end
+
+clear_all_known_frames = function()
+  known_frames = {}
+end
+
+-- ─── focus_frame mutator (add-stack-view §2) ───────────────────────────────
+
+---Validate `frame_id` against the known-frame set for the currently
+---focused thread, then update focused-frame state and dispatch exactly
+---one `frame_changed` event. Raises a clear error on invalid input;
+---returns silently if the frame is already focused. Never issues a DAP
+---request, creates a buffer, or calls `nvim_create_namespace`.
+---@param frame_id integer
+function M.focus_frame(frame_id)
+  if frame_id == nil then
+    error("[nvim-dapper.session.manager] focus_frame: frame_id is required", 2)
+  end
+  if type(frame_id) ~= "number" then
+    error(string.format(
+      "[nvim-dapper.session.manager] focus_frame: frame_id must be a number (got %s)",
+      type(frame_id)
+    ), 2)
+  end
+  local sid = focused_session_id
+  if sid == nil then
+    error("[nvim-dapper.session.manager] focus_frame: no focused session", 2)
+  end
+  local entry = sessions[sid]
+  if entry == nil then
+    error("[nvim-dapper.session.manager] focus_frame: focused session not found", 2)
+  end
+  local thread_id = entry.focused_thread_id
+  if thread_id == nil then
+    error("[nvim-dapper.session.manager] focus_frame: no focused thread", 2)
+  end
+  if entry.frame_id == frame_id then
+    return  -- no-op per spec
+  end
+  local known = known_frames[thread_id]
+  if known == nil or not known[frame_id] then
+    error(string.format(
+      "[nvim-dapper.session.manager] focus_frame: frame_id %s is not a known frame for the focused thread %s",
+      tostring(frame_id), tostring(thread_id)
+    ), 2)
+  end
+  -- Update state BEFORE dispatching, per "Push and pull are synchronised".
+  entry.frame_id = frame_id
+  entry.last_frame_id_seen = frame_id
+  dispatch(events.make(events.FRAME_CHANGED, {
+    session_id = sid,
+    thread_id  = thread_id,
+    frame_id   = frame_id,
+  }))
+end
+
+-- ─── Breakpoint state tracking (add-breakpoints-view §2) ───────────────────
+--
+-- The manager OBSERVES `dap.listeners` for `event_breakpoint` and the
+-- responses of `setBreakpoints` / `setFunctionBreakpoints` /
+-- `setExceptionBreakpoints`, projects them into the three breakpoint state
+-- tables below, and dispatches `breakpoint` events carrying a `session_id`
+-- (the focused session, or `vim.NIL` when no session is focused).
+--
+-- The manager does NOT issue any DAP request for breakpoint tracking —
+-- accessors are pull-only and the listeners are observational.
+
+---@type table<string, table[]>   source_path -> array of source-breakpoint records
+local bp_by_path = {}
+
+---@type table[]                  function breakpoints
+local fn_bps = {}
+
+---@type table<string, table>     filter_id -> exception filter record
+local exception_filters = {}
+
+---@type table<string, boolean>   filter_id -> enabled (from last setExceptionBreakpoints request)
+local enabled_exception_filters = {}
+
+---@type table<string, string>    filter_id -> condition (from last setExceptionBreakpoints request)
+local exception_filter_conditions = {}
+
+---Return the focused session_id, or `vim.NIL` when no session is focused.
+local function breakpoint_session_id()
+  if focused_session_id ~= nil then return focused_session_id end
+  return vim.NIL
+end
+
+---Project a `dap.breakpoints.get()` table into our internal shape.
+---`dap.breakpoints.get()` returns `{ [bufnr] = { { line, condition?, ... }, ... } }`.
+---Tests stub this; in production it reads the canonical nvim-dap accessor.
+local function dap_breakpoints_module()
+  local ok, mod = pcall(require, "dap.breakpoints")
+  if not ok then return nil end
+  return mod
+end
+
+local function read_dap_breakpoints()
+  local mod = dap_breakpoints_module()
+  if not mod or type(mod.get) ~= "function" then return {} end
+  local ok, tbl = pcall(mod.get)
+  if not ok or type(tbl) ~= "table" then return {} end
+  return tbl
+end
+
+local function bufnr_to_path(bufnr)
+  if type(bufnr) ~= "number" then return nil end
+  if not vim or not vim.api then return nil end
+  local ok, name = pcall(vim.api.nvim_buf_get_name, bufnr)
+  if not ok or name == nil or name == "" then return nil end
+  return name
+end
+
+---Re-seed `bp_by_path` from `require("dap.breakpoints").get()`. Used at
+---session_started, session_terminated, and on demand via the public
+---`sync_breakpoints()` accessor (for out-of-session keymap-driven
+---mutations that we cannot observe via listeners).
+reseed_source_breakpoints = function()
+  bp_by_path = {}
+  local by_buf = read_dap_breakpoints()
+  for bufnr, bps in pairs(by_buf) do
+    local path = bufnr_to_path(bufnr)
+    if path ~= nil and type(bps) == "table" then
+      local arr = {}
+      for _, bp in ipairs(bps) do
+        if type(bp) == "table" then
+          arr[#arr + 1] = {
+            id            = bp.id,
+            source_path   = path,
+            line          = bp.line,
+            column        = bp.column,
+            condition     = bp.condition,
+            hit_condition = bp.hitCondition or bp.hit_condition,
+            log_message   = bp.logMessage or bp.log_message,
+            enabled       = (bp.enabled == nil) and true or bp.enabled,
+            verified      = bp.verified,
+            message       = bp.message,
+          }
+        end
+      end
+      if #arr > 0 then bp_by_path[path] = arr end
+    end
+  end
+end
+
+---Re-seed `fn_bps` from the dap.breakpoints function-breakpoint accessor.
+reseed_function_breakpoints = function()
+  fn_bps = {}
+  local mod = dap_breakpoints_module()
+  if not mod then return end
+  -- Try a few possible accessor names; nvim-dap exposes them under
+  -- different names across versions.
+  local candidates = {
+    "get_function_breakpoints",
+    "function_breakpoints",
+  }
+  for _, name in ipairs(candidates) do
+    if type(mod[name]) == "function" then
+      local ok, list = pcall(mod[name])
+      if ok and type(list) == "table" then
+        for _, bp in ipairs(list) do
+          fn_bps[#fn_bps + 1] = {
+            id            = bp.id,
+            name          = bp.name,
+            condition     = bp.condition,
+            hit_condition = bp.hitCondition or bp.hit_condition,
+            enabled       = (bp.enabled == nil) and true or bp.enabled,
+            verified      = bp.verified,
+            message       = bp.message,
+          }
+        end
+        return
+      end
+    end
+  end
+end
+
+---Re-seed `exception_filters` from `session.capabilities` and our tracked
+---enabled-set.
+reseed_exception_filters = function()
+  exception_filters = {}
+  local fok, dap = pcall(require, "dap")
+  if not fok or not dap or type(dap.session) ~= "function" then return end
+  local sok, sess = pcall(dap.session)
+  if not sok or not sess or not sess.capabilities then return end
+  local caps = sess.capabilities.exceptionBreakpointFilters
+  if type(caps) ~= "table" then return end
+  for _, f in ipairs(caps) do
+    if type(f) == "table" and f.filter then
+      local enabled = enabled_exception_filters[f.filter] == true
+      exception_filters[f.filter] = {
+        filter_id          = f.filter,
+        label              = f.label or f.filter,
+        enabled            = enabled,
+        supports_condition = f.supportsCondition == true,
+        condition          = exception_filter_conditions[f.filter],
+      }
+    end
+  end
+end
+
+---Project the `setBreakpoints` response body for source path `path`
+---into `bp_by_path[path]`. Preserves the request's order.
+local function project_set_breakpoints_response(path, request_args, response_body)
+  if path == nil then return end
+  local response_bps = response_body and response_body.breakpoints or {}
+  local request_bps  = request_args and request_args.breakpoints or {}
+  local out = {}
+  for i, rbp in ipairs(request_bps) do
+    local server_bp = response_bps[i] or {}
+    out[#out + 1] = {
+      id            = server_bp.id,
+      source_path   = path,
+      line          = server_bp.line or rbp.line,
+      column        = server_bp.column or rbp.column,
+      condition     = rbp.condition,
+      hit_condition = rbp.hitCondition or rbp.hit_condition,
+      log_message   = rbp.logMessage or rbp.log_message,
+      enabled       = true,
+      verified      = server_bp.verified,
+      message       = server_bp.message,
+    }
+  end
+  if #out == 0 then
+    bp_by_path[path] = nil
+  else
+    bp_by_path[path] = out
+  end
+end
+
+local function project_set_function_breakpoints_response(request_args, response_body)
+  local response_bps = response_body and response_body.breakpoints or {}
+  local request_bps  = request_args and request_args.breakpoints or {}
+  local out = {}
+  for i, rbp in ipairs(request_bps) do
+    local server_bp = response_bps[i] or {}
+    out[#out + 1] = {
+      id            = server_bp.id,
+      name          = rbp.name,
+      condition     = rbp.condition,
+      hit_condition = rbp.hitCondition or rbp.hit_condition,
+      enabled       = true,
+      verified      = server_bp.verified,
+      message       = server_bp.message,
+    }
+  end
+  fn_bps = out
+end
+
+local function project_set_exception_breakpoints_request(request_args)
+  -- The server's response carries no per-filter info; the request itself
+  -- is the source of truth for the new enabled set.
+  enabled_exception_filters = {}
+  exception_filter_conditions = {}
+  local filters = request_args and request_args.filters or {}
+  for _, fid in ipairs(filters) do
+    enabled_exception_filters[fid] = true
+  end
+  local options = request_args and request_args.filterOptions or {}
+  for _, opt in ipairs(options) do
+    if opt.filterId then
+      enabled_exception_filters[opt.filterId] = true
+      if type(opt.condition) == "string" then
+        exception_filter_conditions[opt.filterId] = opt.condition
+      end
+    end
+  end
+end
+
+dispatch_breakpoint = function()
+  dispatch(events.make(events.BREAKPOINT, {
+    session_id = breakpoint_session_id(),
+  }))
+end
+
+---Project a single `event_breakpoint` payload into our state. The DAP
+---spec says the payload is `{ reason, breakpoint }` where `reason` is
+---one of "changed" | "new" | "removed". The breakpoint has an id and
+---optionally a source.
+local function apply_event_breakpoint(body)
+  if type(body) ~= "table" then return end
+  local bp = body.breakpoint
+  if type(bp) ~= "table" then return end
+  local reason = body.reason
+  local source_path = bp.source and bp.source.path or nil
+  if source_path == nil then
+    -- function-breakpoint or filter — re-seed both from canonical accessors.
+    reseed_function_breakpoints()
+    return
+  end
+  local list = bp_by_path[source_path]
+  if reason == "removed" then
+    if list == nil then return end
+    local kept = {}
+    for _, e in ipairs(list) do
+      if e.id ~= bp.id then kept[#kept + 1] = e end
+    end
+    if #kept > 0 then bp_by_path[source_path] = kept
+    else bp_by_path[source_path] = nil end
+    return
+  end
+  -- "new" or "changed": find by id and patch, or append.
+  if list == nil then list = {}; bp_by_path[source_path] = list end
+  local found = false
+  for i, e in ipairs(list) do
+    if e.id == bp.id then
+      list[i].line     = bp.line     or e.line
+      list[i].column   = bp.column   or e.column
+      list[i].verified = bp.verified
+      list[i].message  = bp.message
+      found = true
+      break
+    end
+  end
+  if not found then
+    list[#list + 1] = {
+      id          = bp.id,
+      source_path = source_path,
+      line        = bp.line,
+      column      = bp.column,
+      enabled     = true,
+      verified    = bp.verified,
+      message     = bp.message,
+    }
+  end
+end
+
+-- Public accessor surface (add-breakpoints-view §2.3 / capability spec)
+
+---@return table[]
+function M.current_breakpoints()
+  local out = {}
+  for _, list in pairs(bp_by_path) do
+    for _, bp in ipairs(list) do out[#out + 1] = bp end
+  end
+  return out
+end
+
+---@return table[]
+function M.current_function_breakpoints()
+  local out = {}
+  for _, bp in ipairs(fn_bps) do out[#out + 1] = bp end
+  return out
+end
+
+---@return table[]
+function M.current_exception_filters()
+  local out = {}
+  for _, f in pairs(exception_filters) do out[#out + 1] = f end
+  table.sort(out, function(a, b)
+    return tostring(a.filter_id) < tostring(b.filter_id)
+  end)
+  return out
+end
+
+---Re-read `require("dap.breakpoints").get()` and dispatch a `breakpoint`
+---event. Used by the breakpoints-view at panel mount when no session is
+---active (so out-of-session keymap-driven mutations become observable).
+function M.sync_breakpoints()
+  reseed_source_breakpoints()
+  reseed_function_breakpoints()
+  reseed_exception_filters()
+  dispatch_breakpoint()
+end
+
 -- ─── nvim-dap listener installation (task 3.1) ───────────────────────────────
 
 local function install_listeners()
@@ -504,6 +929,8 @@ local function install_listeners()
       "event_initialized", "event_stopped", "event_continued", "event_exited",
       "event_terminated", "event_thread", "event_output",
       "stackTrace", "disconnect", "attach",
+      "event_breakpoint",
+      "setBreakpoints", "setFunctionBreakpoints", "setExceptionBreakpoints",
     }) do
       dap.listeners[tbl][ev] = dap.listeners[tbl][ev] or {}
     end
@@ -565,6 +992,16 @@ local function install_listeners()
     dispatch(events.make(events.SESSION_STARTED, {
       session_id = sid,
     }))
+
+    -- add-breakpoints-view §2.4 / D8: seed breakpoint state from the
+    -- canonical `dap.breakpoints` accessor synchronously, then dispatch a
+    -- `breakpoint` event so the panel re-renders any already-armed list.
+    -- The accessors `current_*` return the seeded state on the same
+    -- event-loop tick (the "Push and pull are synchronised" invariant).
+    reseed_source_breakpoints()
+    reseed_function_breakpoints()
+    reseed_exception_filters()
+    dispatch_breakpoint()
   end
 
   -- ── after.event_stopped (task 3.1 + 3.4) ──────────────────────────────────
@@ -674,12 +1111,35 @@ local function install_listeners()
   -- Verified hook: nvim-dap fires after.stackTrace after processing a
   -- stackTrace response, which updates session.current_frame.
 
-  dap.listeners.after.stackTrace[LISTENER_KEY] = function(session, body)
+  dap.listeners.after.stackTrace[LISTENER_KEY] = function(session, body, request_args)
     local sid = get_session_id(session)
     if not sessions[sid] then return end
 
     local new_frame_id = session.current_frame and session.current_frame.id or nil
     maybe_emit_frame_changed(sid, new_frame_id)
+
+    -- add-stack-view §2.1: project the response into the per-thread
+    -- known-frame set. The threadId is on the request args (the
+    -- response body itself does not carry it). Accumulate paged
+    -- responses into the existing set so a subsequent `focus_frame`
+    -- against any previously-rendered frame still validates.
+    local thread_id = request_args and request_args.threadId
+    if thread_id == nil then return end
+    local frames = (body and body.stackFrames) or {}
+    local start_frame = request_args and request_args.startFrame or 0
+    local set
+    if start_frame == 0 then
+      -- Fresh page-zero response replaces any prior set for this thread
+      -- (a new request sequence starts here). Accumulation across pages
+      -- is the responsibility of the *paged* response branch (below).
+      set = {}
+    else
+      set = known_frames[thread_id] or {}
+    end
+    for _, f in ipairs(frames) do
+      if type(f) == "table" and f.id ~= nil then set[f.id] = true end
+    end
+    known_frames[thread_id] = set
   end
 
   -- ── after.disconnect (tasks 3.2 + 3.6 connection_closed_pre_init) ─────────
@@ -709,6 +1169,54 @@ local function install_listeners()
 
     -- Normal disconnect feeds into the termination dedupe path.
     schedule_termination(sid, "terminated", nil)
+  end
+
+  -- ── after.event_breakpoint (add-breakpoints-view §2.2 / §2.5) ─────────────
+
+  dap.listeners.after.event_breakpoint[LISTENER_KEY] = function(session, body)
+    local sid = get_session_id(session)
+    if not sessions[sid] then return end
+    apply_event_breakpoint(body)
+    dispatch_breakpoint()
+  end
+
+  -- ── after.setBreakpoints (add-breakpoints-view §2.2 / §2.5) ───────────────
+
+  dap.listeners.after.setBreakpoints[LISTENER_KEY] = function(session, body, request_args)
+    local sid = get_session_id(session)
+    if not sessions[sid] then return end
+    -- nvim-dap's after.<command>[KEY] signature is `function(session, body)`
+    -- where `body` is the response payload. The original request args are
+    -- not passed; they're carried on `session.current_breakpoints` or
+    -- equivalent in some nvim-dap versions. We accept an optional 3rd arg
+    -- defensively for forward-compat.
+    local path = request_args and request_args.source and request_args.source.path or nil
+    if path == nil and body and body.source and body.source.path then
+      path = body.source.path
+    end
+    if path ~= nil then
+      project_set_breakpoints_response(path, request_args, body)
+    end
+    dispatch_breakpoint()
+  end
+
+  -- ── after.setFunctionBreakpoints ──────────────────────────────────────────
+
+  dap.listeners.after.setFunctionBreakpoints[LISTENER_KEY] = function(session, body, request_args)
+    local sid = get_session_id(session)
+    if not sessions[sid] then return end
+    project_set_function_breakpoints_response(request_args, body)
+    dispatch_breakpoint()
+  end
+
+  -- ── after.setExceptionBreakpoints ─────────────────────────────────────────
+
+  dap.listeners.after.setExceptionBreakpoints[LISTENER_KEY] = function(session, _body, request_args)
+    local sid = get_session_id(session)
+    if not sessions[sid] then return end
+    project_set_exception_breakpoints_request(request_args)
+    reseed_exception_filters()
+    dispatch_breakpoint()
   end
 
   -- ── after.attach: attach_error_response (task 3.6) ───────────────────────
@@ -771,6 +1279,19 @@ function M._reset()
   subscribers = {}
   session_obj_to_id = {}
   next_session_seq = 0
+  -- Breakpoint state (add-breakpoints-view §2).
+  bp_by_path = {}
+  fn_bps = {}
+  exception_filters = {}
+  enabled_exception_filters = {}
+  exception_filter_conditions = {}
+  -- Stack-view §2 known-frame sets.
+  known_frames = {}
+end
+
+---PRIVATE. Test-only.
+function M._known_frames_for(thread_id)
+  return known_frames[thread_id]
 end
 
 ---Expose sessions table for testing (read-only intent).

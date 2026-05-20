@@ -62,6 +62,35 @@ M.is_paused = manager.is_paused
 --- @return boolean
 M.is_running = manager.is_running
 
+--- Return the current source-breakpoint state of the focused session.
+--- See `dap-session-manager` capability spec for the record shape.
+--- @return table[]
+M.current_breakpoints = manager.current_breakpoints
+
+--- Return the current function-breakpoint state of the focused session.
+--- @return table[]
+M.current_function_breakpoints = manager.current_function_breakpoints
+
+--- Return the current exception-filter state of the focused session.
+--- @return table[]
+M.current_exception_filters = manager.current_exception_filters
+
+--- Re-read `require("dap.breakpoints").get()` and dispatch a `breakpoint`
+--- event. Used by the breakpoints view at panel mount with no active
+--- session, so the manager picks up out-of-session keymap-driven
+--- breakpoint mutations.
+M.sync_breakpoints = manager.sync_breakpoints
+
+--- Mutate the focused-frame state and dispatch a `frame_changed`
+--- event carrying the new frame id. See `dap-session-manager`
+--- capability spec (add-stack-view §2). Validates the supplied frame id
+--- against the manager's per-thread known-frame set (populated by the
+--- internal `after.stackTrace` listener). Raises a clear error on
+--- invalid input; a no-op if the frame is already focused. Issues no
+--- DAP request and creates no buffer or namespace.
+--- @param frame_id integer
+M.focus_frame = manager.focus_frame
+
 --- Remove the manager's nvim-dap listeners and reset internal state.
 --- Intended for plugin reload / shutdown; re-requiring the module reinstalls.
 M.teardown = manager.teardown

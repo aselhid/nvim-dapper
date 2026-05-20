@@ -12,6 +12,7 @@ M.FOCUS_CHANGED      = "focus_changed"
 M.OUTPUT             = "output"
 M.ADAPTER_FAILED     = "adapter_failed"
 M.ATTACH_FAILED      = "attach_failed"
+M.BREAKPOINT         = "breakpoint"
 
 local VALID_KINDS = {
   [M.SESSION_STARTED]    = true,
@@ -24,6 +25,7 @@ local VALID_KINDS = {
   [M.OUTPUT]             = true,
   [M.ADAPTER_FAILED]     = true,
   [M.ATTACH_FAILED]      = true,
+  [M.BREAKPOINT]         = true,
 }
 
 ---@param kind string

@@ -6,8 +6,11 @@
 --- causing `M.open()` to error with "no views registered".
 ---
 --- opts = {
----   panel = { ... },      -- forwarded to panel.main.setup
----   variables = { ... },  -- forwarded to views.variables.setup
+---   panel       = { ... },  -- forwarded to panel.main.setup
+---   variables   = { ... },  -- forwarded to views.variables.setup
+---   breakpoints = { ... },  -- forwarded to views.breakpoints.setup
+---   stack       = { ... },  -- forwarded to views.stack.setup
+---   watches     = { ... },  -- forwarded to views.watches.setup
 --- }
 
 local M = {}
@@ -18,6 +21,9 @@ function M.setup(opts)
 
   require("nvim-dapper.panel.main").setup(opts.panel or {})
   require("nvim-dapper.views.variables").setup(opts.variables or {})
+  require("nvim-dapper.views.breakpoints").setup(opts.breakpoints or {})
+  require("nvim-dapper.views.stack").setup(opts.stack or {})
+  require("nvim-dapper.views.watches").setup(opts.watches or {})
 end
 
 return M

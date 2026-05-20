@@ -1,0 +1,109 @@
+-- §2 session-manager delta tests for breakpoint state tracking.
+
+local H = require("tests.session.mock_adapter")
+
+describe("session-manager breakpoint delta", function()
+  before_each(function()
+    H.reset()
+    H.setup()
+    H.install_dap_breakpoints_stub({})
+  end)
+  after_each(function()
+    pcall(H.uninstall_dap_breakpoints_stub)
+    pcall(H.teardown)
+  end)
+
+  it("2.5/2.6 event_breakpoint id=7 verified=true dispatches one breakpoint event", function()
+    H.start_session("s1")
+    H.init_session("s1")
+    -- Drop session_started's seed-time `breakpoint` event from the recorder.
+    local before = #H.events_of_kind("breakpoint")
+
+    H.fire_event_breakpoint("s1", {
+      reason = "new",
+      breakpoint = {
+        id = 7, verified = true,
+        source = { path = "/tmp/a.ts" },
+        line = 10,
+      },
+    })
+
+    local evts = H.events_of_kind("breakpoint")
+    assert.equals(before + 1, #evts)
+    assert.equals("s1", evts[#evts].session_id)
+
+    local session = require("nvim-dapper.session")
+    local list = session.current_breakpoints()
+    local found = false
+    for _, bp in ipairs(list) do
+      if bp.id == 7 and bp.verified == true then found = true; break end
+    end
+    assert.is_true(found, "expected current_breakpoints to surface id=7 verified=true")
+  end)
+
+  it("2.7 setBreakpoints response for a.ts replaces tracked bps and dispatches", function()
+    H.start_session("s1")
+    H.init_session("s1")
+    local before = #H.events_of_kind("breakpoint")
+
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = "/tmp/a.ts" },
+        breakpoints = { { line = 10 }, { line = 22 } } },
+      { breakpoints = { { id = 1, verified = true, line = 10 },
+                        { id = 2, verified = true, line = 22 } } }
+    )
+
+    local evts = H.events_of_kind("breakpoint")
+    assert.equals(before + 1, #evts)
+    local list = require("nvim-dapper.session").current_breakpoints()
+    local count = 0
+    for _, bp in ipairs(list) do
+      if bp.source_path == "/tmp/a.ts" then count = count + 1 end
+    end
+    assert.equals(2, count)
+  end)
+
+  it("2.8 accessors return empty arrays before bootstrap completes", function()
+    -- No session has started yet.
+    local session = require("nvim-dapper.session")
+    assert.equals(0, #session.current_breakpoints())
+    assert.equals(0, #session.current_function_breakpoints())
+    assert.equals(0, #session.current_exception_filters())
+  end)
+
+  it("2.8a breakpoint event outside any session has session_id == vim.NIL", function()
+    -- No session started; just call sync_breakpoints().
+    local session = require("nvim-dapper.session")
+    session.sync_breakpoints()
+    local evts = H.events_of_kind("breakpoint")
+    assert.is_true(#evts >= 1)
+    -- session_id == vim.NIL when no session is focused.
+    assert.equals(vim.NIL, evts[#evts].session_id)
+  end)
+
+  it("2.9 manager issues no DAP request while tracking breakpoints", function()
+    H.start_session("s1")
+    H.init_session("s1")
+    H.fire_event_breakpoint("s1", {
+      reason = "new",
+      breakpoint = { id = 1, verified = true, source = { path = "/tmp/a.ts" }, line = 5 },
+    })
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = "/tmp/a.ts" }, breakpoints = { { line = 5 } } },
+      { breakpoints = { { id = 1, verified = true, line = 5 } } }
+    )
+    -- Manager logs no DAP requests on its session object.
+    assert.equals(0, H.request_count("s1"))
+  end)
+
+  it("2.10 session_terminated re-syncs and dispatches a breakpoint event", function()
+    H.start_session("s1")
+    H.init_session("s1")
+    local before = #H.events_of_kind("breakpoint")
+    H.terminate("s1")
+    H.flush_timers()
+    local evts = H.events_of_kind("breakpoint")
+    assert.is_true(#evts > before, "expected breakpoint event after session_terminated")
+    assert.equals(vim.NIL, evts[#evts].session_id)
+  end)
+end)

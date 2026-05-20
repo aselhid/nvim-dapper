@@ -768,6 +768,258 @@ local function rule_panel_no_dap(src, in_panel_main)
   return violations
 end
 
+-- watches-view ownership rules (add-watches-view spec §"CI enforcement of
+-- view ownership"). Two rules:
+--
+-- A. `watches-no-parallel-hl`: files under `lua/nvim-dapper/views/watches/`
+--    MUST NOT introduce or link a highlight group whose name begins with
+--    `DapperWatches`. The shared `DapperVariables*` family is the canonical
+--    surface for typed-value rendering and is owned by the conventions
+--    module. We text-grep the source for the literal substring
+--    `DapperWatches` — the substring should not appear in any legitimate
+--    code path inside the watches view.
+--
+-- B. `watches-no-fs-api`: files under `lua/nvim-dapper/views/watches/` MUST
+--    NOT call `vim.fn.readfile`, `io.open`, `io.read`, or `vim.fn.system`.
+--    The only permitted read path is `vim.uv.fs_open` + `fs_fstat` +
+--    `fs_read` (used by `persist.lua` exclusively); the only permitted
+--    write path is `vim.uv.fs_open` + `fs_write` + `fs_close` + `fs_rename`.
+local function is_watches_view_module(path)
+  return path:find("/nvim%-dapper/views/watches/") ~= nil
+      or path:match("/nvim%-dapper/views/watches%.lua$") ~= nil
+end
+
+local function is_breakpoints_view_module(path)
+  return path:find("/nvim%-dapper/views/breakpoints/") ~= nil
+      or path:match("/nvim%-dapper/views/breakpoints%.lua$") ~= nil
+end
+
+local function is_stack_view_module(path)
+  return path:find("/nvim%-dapper/views/stack/") ~= nil
+      or path:match("/nvim%-dapper/views/stack%.lua$") ~= nil
+end
+
+local function rule_watches_no_parallel_hl(src, in_watches)
+  if not in_watches then return {} end
+  local violations = {}
+  -- Highlight contexts we forbid. Each pattern matches code that
+  -- defines, links, or references a `DapperWatches*` group.
+  --   A. `hi default link DapperWatches<X> ...`        — vim.cmd / vim.api.nvim_command
+  --   B. `hi link DapperWatches<X> ...`                 — same
+  --   C. `nvim_set_hl(_, "DapperWatches<X>", ...)`      — table arg target
+  --   D. `hl_group = "DapperWatches<X>"`                 — extmark opt
+  --   E. `link = "DapperWatches<X>"`                     — nvim_set_hl table val
+  local PATTERNS = {
+    "hi%s+default%s+link%s+DapperWatches[%w_]*",
+    "hi%s+link%s+DapperWatches[%w_]*",
+    "nvim_set_hl%s*%([^,]*,%s*[\"']DapperWatches[%w_]*[\"']",
+    "hl_group%s*=%s*[\"']DapperWatches[%w_]*[\"']",
+    "link%s*=%s*[\"']DapperWatches[%w_]*[\"']",
+  }
+  for _, pat in ipairs(PATTERNS) do
+    local line = 1
+    local prev = 1
+    local i = 1
+    while true do
+      local s, e = src:find(pat, i)
+      if not s then break end
+      for j = prev, s - 1 do
+        if src:sub(j, j) == "\n" then line = line + 1 end
+      end
+      prev = s
+      violations[#violations + 1] = {
+        line = line,
+        rule = "watches-no-parallel-hl",
+        msg  = "DapperWatches* highlight group is forbidden; render via the shared DapperVariables* family from views/conventions.lua",
+      }
+      i = e + 1
+    end
+  end
+  return violations
+end
+
+local function rule_watches_no_fs_api(tokens, in_watches)
+  if not in_watches then return {} end
+  local violations = {}
+  for i, t in ipairs(tokens) do
+    if t.kind == "id" and t.value == "vim" then
+      local p1 = tokens[i + 1]
+      local id1 = tokens[i + 2]
+      local p2 = tokens[i + 3]
+      local id2 = tokens[i + 4]
+      if p1 and p1.value == "." and id1 and id1.value == "fn"
+         and p2 and p2.value == "." and id2
+         and (id2.value == "readfile" or id2.value == "system") then
+        violations[#violations + 1] = {
+          line = t.line,
+          rule = "watches-no-fs-api",
+          msg  = "vim.fn." .. id2.value .. " is forbidden under views/watches/; persist.lua reads/writes via vim.uv.fs_*",
+        }
+      end
+    end
+    if t.kind == "id" and t.value == "io" then
+      local p1 = tokens[i + 1]
+      local id1 = tokens[i + 2]
+      if p1 and p1.value == "." and id1
+         and (id1.value == "open" or id1.value == "read") then
+        violations[#violations + 1] = {
+          line = t.line,
+          rule = "watches-no-fs-api",
+          msg  = "io." .. id1.value .. " is forbidden under views/watches/; persist.lua reads/writes via vim.uv.fs_*",
+        }
+      end
+    end
+  end
+  return violations
+end
+
+-- breakpoints-view ownership rules (add-breakpoints-view spec §"CI
+-- enforcement of view ownership"). Three rules:
+--
+-- A. `breakpoints-no-parallel-hl`: files under
+--    `lua/nvim-dapper/views/breakpoints/` MAY introduce a single new
+--    highlight group `DapperBreakpointsDisabled`; any OTHER
+--    `DapperBreakpoints*` reference is forbidden. Verified/unverified is
+--    rendered via glyphs; failed-to-verify uses `DapperVariablesError`.
+--
+-- B. `breakpoints-no-fs-api`: forbid `vim.fn.readfile`, `io.open`,
+--    `io.read`, `vim.fn.system`. The permitted read path is the
+--    async `vim.uv.fs_*` shape used by `preview.lua`.
+--
+-- C. `breakpoints-no-signs`: source-buffer sign rendering is the subject
+--    of the separate `add-breakpoints-signs` proposal. Files under
+--    `views/breakpoints/` must not call `vim.fn.sign_define`,
+--    `vim.fn.sign_place`, or `vim.fn.sign_unplace`.
+local function rule_breakpoints_no_parallel_hl(src, in_breakpoints)
+  if not in_breakpoints then return {} end
+  local violations = {}
+  local PATTERNS = {
+    "hi%s+default%s+link%s+DapperBreakpoints([%w_]*)",
+    "hi%s+link%s+DapperBreakpoints([%w_]*)",
+    "nvim_set_hl%s*%([^,]*,%s*[\"']DapperBreakpoints([%w_]*)[\"']",
+    "hl_group%s*=%s*[\"']DapperBreakpoints([%w_]*)[\"']",
+    "link%s*=%s*[\"']DapperBreakpoints([%w_]*)[\"']",
+  }
+  for _, pat in ipairs(PATTERNS) do
+    local line = 1
+    local prev = 1
+    local i = 1
+    while true do
+      local s, e, suffix = src:find(pat, i)
+      if not s then break end
+      for j = prev, s - 1 do
+        if src:sub(j, j) == "\n" then line = line + 1 end
+      end
+      prev = s
+      if suffix ~= "Disabled" then
+        violations[#violations + 1] = {
+          line = line,
+          rule = "breakpoints-no-parallel-hl",
+          msg  = "DapperBreakpoints" .. (suffix or "") ..
+                 " is forbidden under views/breakpoints/; only DapperBreakpointsDisabled is permitted (verified/unverified uses glyphs, failed uses DapperVariablesError)",
+        }
+      end
+      i = e + 1
+    end
+  end
+  return violations
+end
+
+local function rule_breakpoints_no_fs_api(tokens, in_breakpoints)
+  if not in_breakpoints then return {} end
+  local violations = {}
+  for i, t in ipairs(tokens) do
+    if t.kind == "id" and t.value == "vim" then
+      local p1 = tokens[i + 1]
+      local id1 = tokens[i + 2]
+      local p2 = tokens[i + 3]
+      local id2 = tokens[i + 4]
+      if p1 and p1.value == "." and id1 and id1.value == "fn"
+         and p2 and p2.value == "." and id2
+         and (id2.value == "readfile" or id2.value == "system") then
+        violations[#violations + 1] = {
+          line = t.line,
+          rule = "breakpoints-no-fs-api",
+          msg  = "vim.fn." .. id2.value .. " is forbidden under views/breakpoints/; preview reads via vim.uv.fs_*",
+        }
+      end
+    end
+    if t.kind == "id" and t.value == "io" then
+      local p1 = tokens[i + 1]
+      local id1 = tokens[i + 2]
+      if p1 and p1.value == "." and id1
+         and (id1.value == "open" or id1.value == "read") then
+        violations[#violations + 1] = {
+          line = t.line,
+          rule = "breakpoints-no-fs-api",
+          msg  = "io." .. id1.value .. " is forbidden under views/breakpoints/; preview reads via vim.uv.fs_*",
+        }
+      end
+    end
+  end
+  return violations
+end
+
+-- stack-view ownership rules (add-stack-view spec §"CI enforcement of view
+-- ownership"). Files under `lua/nvim-dapper/views/stack/` MUST NOT
+-- introduce or link any highlight group whose name begins with
+-- `DapperStack`. The shared `DapperVariables*` family is the canonical
+-- surface for tree rendering and is owned by the conventions module.
+local function rule_stack_no_parallel_hl(src, in_stack)
+  if not in_stack then return {} end
+  local violations = {}
+  local PATTERNS = {
+    "hi%s+default%s+link%s+DapperStack[%w_]*",
+    "hi%s+link%s+DapperStack[%w_]*",
+    "nvim_set_hl%s*%([^,]*,%s*[\"']DapperStack[%w_]*[\"']",
+    "hl_group%s*=%s*[\"']DapperStack[%w_]*[\"']",
+    "link%s*=%s*[\"']DapperStack[%w_]*[\"']",
+  }
+  for _, pat in ipairs(PATTERNS) do
+    local line = 1
+    local prev = 1
+    local i = 1
+    while true do
+      local s, e = src:find(pat, i)
+      if not s then break end
+      for j = prev, s - 1 do
+        if src:sub(j, j) == "\n" then line = line + 1 end
+      end
+      prev = s
+      violations[#violations + 1] = {
+        line = line,
+        rule = "stack-no-parallel-hl",
+        msg  = "DapperStack* highlight group is forbidden under views/stack/; render via the shared DapperVariables* family from views/conventions.lua",
+      }
+      i = e + 1
+    end
+  end
+  return violations
+end
+
+local function rule_breakpoints_no_signs(tokens, in_breakpoints)
+  if not in_breakpoints then return {} end
+  local violations = {}
+  for i, t in ipairs(tokens) do
+    if t.kind == "id" and t.value == "vim" then
+      local p1 = tokens[i + 1]
+      local id1 = tokens[i + 2]
+      local p2 = tokens[i + 3]
+      local id2 = tokens[i + 4]
+      if p1 and p1.value == "." and id1 and id1.value == "fn"
+         and p2 and p2.value == "." and id2
+         and (id2.value == "sign_define" or id2.value == "sign_place" or id2.value == "sign_unplace") then
+        violations[#violations + 1] = {
+          line = t.line,
+          rule = "breakpoints-no-signs",
+          msg  = "vim.fn." .. id2.value .. " is forbidden under views/breakpoints/; source-buffer signs belong to add-breakpoints-signs (separate proposal)",
+        }
+      end
+    end
+  end
+  return violations
+end
+
 ---------------------------------------------------------------------------
 -- 5. Driver
 ---------------------------------------------------------------------------
@@ -843,6 +1095,15 @@ local function lint_file(path)
   for _, v in ipairs(rule_view_no_dap_alias(src, is_view_module(path))) do all[#all + 1] = v end
   for _, v in ipairs(rule_conventions_shadow(tokens, path)) do all[#all + 1] = v end
   for _, v in ipairs(rule_old_conventions_path(src)) do all[#all + 1] = v end
+  local in_watches = is_watches_view_module(path)
+  for _, v in ipairs(rule_watches_no_parallel_hl(src, in_watches)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_watches_no_fs_api(tokens, in_watches)) do all[#all + 1] = v end
+  local in_breakpoints = is_breakpoints_view_module(path)
+  for _, v in ipairs(rule_breakpoints_no_parallel_hl(src, in_breakpoints)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_breakpoints_no_fs_api(tokens, in_breakpoints)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_breakpoints_no_signs(tokens, in_breakpoints)) do all[#all + 1] = v end
+  local in_stack = is_stack_view_module(path)
+  for _, v in ipairs(rule_stack_no_parallel_hl(src, in_stack)) do all[#all + 1] = v end
 
   table.sort(all, function(a, b) return a.line < b.line end)
   for _, v in ipairs(all) do
