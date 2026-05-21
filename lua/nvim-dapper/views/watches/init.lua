@@ -68,6 +68,10 @@ local CONFIG_VALIDATORS = {
 
 local config = vim.deepcopy(CONFIG_DEFAULTS)
 
+-- User-supplied keymap overrides for this view; pulled off `opts.keymaps`
+-- in `M.setup` and consumed by `on_mount`.
+local keymaps_opt = nil
+
 local function validate_and_apply_opts(opts)
   if type(opts) ~= "table" then
     error("[nvim-dapper.views.watches] setup: opts must be a table", 3)
@@ -118,6 +122,12 @@ local debounce_timer_handle = nil
 ---@type integer|nil
 local viewport_augroup = nil
 
+---Row → node map from the most recent render, used by the action-dispatch
+---node resolver so keymap-driven `expand`/`collapse`/`load-more`/`retry`/
+---`jump-to-source` find the node under the cursor.
+---@type table<integer, table>
+local last_row_nodes = {}
+
 -- ─── Session-state probe ────────────────────────────────────────────────────
 
 ---@return "paused"|"running"|"no-session"
@@ -134,6 +144,8 @@ local function on_mount(buf, _ctx)
   -- 1. Pool namespace (exactly one per spec).
   namespace = get_pool().concern(CONCERN_NAME)
   get_pool().track(namespace, buf)
+
+  require("nvim-dapper.keymaps").apply_view_keymaps(buf, "watches", keymaps_opt)
 
   -- 2. Highlight groups are installed transitively by the conventions
   --    module's first-require side-effect (see top-of-file `require`).
@@ -198,6 +210,7 @@ local function on_unmount(_buf, _ctx)
   -- Preserve the watch list across unmount→remount: clear_transient resets
   -- fetch/render scratch state without touching state.watches.
   fetch.clear_transient()
+  last_row_nodes = {}
   get_pool().clear(CONCERN_NAME)
   namespace = nil
 end
@@ -263,16 +276,21 @@ local function render(buf, ctx)
     else
       tree.render_empty_state(buf, namespace, "no-session")
     end
+    last_row_nodes = {}
   elseif r == "session-pending" then
     tree.render_empty_state(buf, namespace, "session-pending")
+    last_row_nodes = {}
   elseif r == "running" then
     tree.render_loading_placeholders(buf, namespace, watches)
+    last_row_nodes = {}
   elseif r == "no-data" then
     tree.render_empty_state(buf, namespace, "no-data")
+    last_row_nodes = {}
   elseif r == "tree" then
-    paging_rows = tree.render_tree(buf, namespace, snapshot)
+    paging_rows, last_row_nodes = tree.render_tree(buf, namespace, snapshot)
   else
     tree.render_empty_state(buf, namespace, "no-data")
+    last_row_nodes = {}
   end
   fetch._set_paging_rows(paging_rows)
   if ctx and ctx.win and api.nvim_win_is_valid(ctx.win) then
@@ -282,7 +300,21 @@ end
 
 -- ─── Action handlers (§3, §10, §11) ─────────────────────────────────────────
 
+---Resolve the node under the cursor from the row→node map captured by
+---the most recent render. Returns nil when there is no panel window or
+---the cursor sits on an empty / placeholder row.
+---@param ctx table
+---@return table|nil
+local function resolve_node_at_cursor(ctx)
+  if not ctx then return nil end
+  local win = ctx.win
+  if not win or not api.nvim_win_is_valid(win) then return nil end
+  local line = api.nvim_win_get_cursor(win)[1]
+  return last_row_nodes[line]
+end
+
 local function register_actions()
+  actions._set_node_resolver(resolve_node_at_cursor)
   actions.action("expand",                function(_ctx, node) fetch.expand_node(node)   end)
   actions.action("collapse",              function(_ctx, node) fetch.collapse_node(node) end)
   actions.action("expand-all-children",   function(_ctx, _node) end)
@@ -423,7 +455,13 @@ end
 
 ---@param opts table|nil
 function M.setup(opts)
-  validate_and_apply_opts(opts or {})
+  opts = opts or {}
+  if opts.keymaps ~= nil then
+    keymaps_opt = opts.keymaps
+    opts = vim.tbl_extend("force", {}, opts)
+    opts.keymaps = nil
+  end
+  validate_and_apply_opts(opts)
 
   if not list_loaded then
     local list = persist.read()
@@ -478,7 +516,9 @@ function M._reset()
   end
   fetch._reset()
   actions._reset()
+  keymaps_opt = nil
   namespace = nil
+  last_row_nodes = {}
   source_win_candidate = nil
   list_loaded = false
   registered = false

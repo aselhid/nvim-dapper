@@ -366,8 +366,14 @@ function M.collapse_node(node)
   if node == nil then return end
   local ref = node.variablesReference
   if type(ref) ~= "number" or ref <= 0 then return end
-  if state.expanded[ref] then
-    state.expanded[ref] = nil
+  -- Use `false` (not nil) so scopes that default to expanded (i.e.
+  -- non-expensive scopes, whose `expanded[ref]` is nil at first render)
+  -- can be distinguished from the user-collapsed state. The tree
+  -- renderer reads this as: true → expanded, false → collapsed,
+  -- nil → use `expensive` flag as the default. Variables read this
+  -- as truthy/falsy unchanged, so behavior there is the same as before.
+  if state.expanded[ref] ~= false then
+    state.expanded[ref] = false
     request_redraw()
   end
 end

@@ -53,7 +53,9 @@ describe("stack-view named-action surface", function()
     assert.is_truthy(tostring(err):find("nope", 1, true))
   end)
 
-  it("3.5 the view installs zero buffer-local keymaps after mount and focus", function()
+  it("3.5 the view installs buffer-local default keymaps after mount", function()
+    -- Per add-debugger-keybinds: view-local defaults are always-on. Every
+    -- installed map carries `desc = "nvim-dapper.stack: <action>"`.
     panel = fresh()
     dap_stub.install({ active = false })
     view = require("nvim-dapper.views.stack")
@@ -61,16 +63,12 @@ describe("stack-view named-action surface", function()
     panel.open("stack")
     local buf = vim.api.nvim_win_get_buf(panel.get_win())
     local maps = vim.api.nvim_buf_get_keymap(buf, "n")
-    -- The panel itself installs no view-local keymaps either, so we
-    -- assert the buffer has no normal-mode buffer-local maps owned by
-    -- the view. (Plenary, neovim's UI, etc. install global keymaps;
-    -- those don't count.)
+    local dapper_maps = 0
     for _, m in ipairs(maps) do
-      assert.is_not_truthy(
-        (m.desc or ""):lower():find("dapper", 1, true) or
-        (m.rhs or ""):find("DapperStack", 1, true),
-        "found a view-local keymap: " .. vim.inspect(m)
-      )
+      if m.buffer == buf and (m.desc or ""):find("nvim-dapper.stack", 1, true) then
+        dapper_maps = dapper_maps + 1
+      end
     end
+    assert.is_true(dapper_maps > 0, "expected default keymaps to be installed")
   end)
 end)

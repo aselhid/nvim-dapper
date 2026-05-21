@@ -79,6 +79,26 @@ end)
 session.unsubscribe("my-view")
 ```
 
+### Keybinds
+
+Every Phase 1 panel view ships **view-local default keymaps** on its
+scratch buffer (`<CR>` jumps to source, `l`/`h` expand/collapse, `r`
+retries, `]p` pages, etc.). The full table — plus the override snippet
+for each layer — lives in [`docs/keymaps.md`](docs/keymaps.md).
+
+**Global debugger keymaps** (`<F5>` continue, `<F10>` step over,
+`<leader>de` evaluate, …) are **opt-in**. Enable them with:
+
+```lua
+require("nvim-dapper").setup({
+  keymaps = { global = { enabled = true } },
+})
+```
+
+See [`docs/keymaps.md`](docs/keymaps.md) for the full default table,
+override grammar, and the `require("nvim-dapper.keymaps").actions()`
+facade for building your own bindings.
+
 ### Downstream Rules (CI-enforced)
 
 - **Never** import `dap.listeners` or call `dap.session()` from outside

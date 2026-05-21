@@ -145,13 +145,16 @@ describe("stack-view jump-to-source / jump-to-frame", function()
     local notified
     local orig = vim.notify
     vim.notify = function(msg, lvl) notified = { msg = msg, lvl = lvl } end  -- luacheck: ignore
-    view.dispatch("jump-to-frame", {
+    local rv = view.dispatch("jump-to-frame", {
       win = panel.get_win(),
       row = { kind = "load-more", thread_id = 10 },
     })
     vim.notify = orig  -- luacheck: ignore
     assert.is_not_nil(notified)
     assert.equals(before, session.current_frame())
+    -- Sentinel return enables the keymaps layer to fall through to
+    -- jump-to-source on `<CR>` when the cursor row carries no frame id.
+    assert.equals("not-on-frame-row", rv)
   end)
 
   it("10.10 jump-to-frame on a non-focused-thread frame row notifies, no focus_frame", function()

@@ -6,12 +6,30 @@
 --- causing `M.open()` to error with "no views registered".
 ---
 --- opts = {
----   panel       = { ... },  -- forwarded to panel.main.setup
----   variables   = { ... },  -- forwarded to views.variables.setup
----   breakpoints = { ... },  -- forwarded to views.breakpoints.setup
----   stack       = { ... },  -- forwarded to views.stack.setup
----   watches     = { ... },  -- forwarded to views.watches.setup
+---   panel       = { ... },                          -- forwarded to panel.main.setup
+---   variables   = { keymaps = ..., ... },           -- per-view setup
+---   breakpoints = { keymaps = ..., ... },
+---   stack       = { keymaps = ..., ... },
+---   watches     = { keymaps = ..., ... },
+---   repl        = { keymaps = ..., ... },
+---   output      = { keymaps = ..., ... },
+---   inline_values = { enabled = true, max_vars = 50, max_lines = 10000 },
+---   keymaps     = {                                 -- new keymap layer
+---     global = {
+---       enabled   = false,                          -- opt-in only
+---       prefix    = "<leader>d",                    -- optional substitution
+---       overrides = { [op_name] = key|keys|false|true, ... },
+---     },
+---   },
 --- }
+---
+--- Each view's `opts.<view>.keymaps` accepts:
+---   * `false`                — disable the view-local layer for that view
+---   * `nil` (omit)           — use the bundled defaults
+---   * `{ [action] = ... }`   — per-action override; same value grammar
+---                              as the global layer's `overrides`
+---
+--- See `require("nvim-dapper.keymaps")` and `docs/keymaps.md` for details.
 
 local M = {}
 
@@ -24,6 +42,16 @@ function M.setup(opts)
   require("nvim-dapper.views.breakpoints").setup(opts.breakpoints or {})
   require("nvim-dapper.views.stack").setup(opts.stack or {})
   require("nvim-dapper.views.watches").setup(opts.watches or {})
+  require("nvim-dapper.views.repl").setup(opts.repl or {})
+  require("nvim-dapper.views.output").setup(opts.output or {})
+  require("nvim-dapper.views.inline_values").setup(opts.inline_values or {})
+
+  -- Opt-in global debugger keymap layer. A no-op unless
+  -- `opts.keymaps.global.enabled == true`. Safe to call on every setup —
+  -- idempotent across repeat invocation.
+  require("nvim-dapper.keymaps").apply_global_keymaps(
+    opts.keymaps and opts.keymaps.global or {}
+  )
 end
 
 return M

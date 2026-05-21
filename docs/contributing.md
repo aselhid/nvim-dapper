@@ -337,12 +337,17 @@ reading a field, calling any method other than `:request`) remains
 rejected, as does any reference to `dap.listeners` anywhere outside
 `lua/nvim-dapper/session/`.
 
-Keybinds for view actions are owned by `add-debugger-keybinds`. Files
-under `lua/nvim-dapper/views/` MUST NOT call `vim.keymap.set`,
-`vim.api.nvim_buf_set_keymap`, `vim.api.nvim_set_keymap`, or any
-`:map`-family ex-command. The `view-no-keymaps` lint enforces this. Views
-publish behaviour through the named-action surface
-(`view.action(name, handler)` / `view.dispatch(name, ctx)`) instead.
+Keybinds are owned by the dedicated module `lua/nvim-dapper/keymaps/`.
+No file outside that module — view, panel, top-level init, or otherwise —
+MAY call `vim.keymap.set`, `vim.api.nvim_buf_set_keymap`,
+`vim.api.nvim_set_keymap`, or any `:map`-family ex-command. The
+`keymap-isolation` lint enforces this across all `lua/nvim-dapper/`
+files. Views publish behaviour through the named-action surface
+(`view.action(name, handler)` / `view.dispatch(name, ctx)`); the keymaps
+module is the single installer that turns actions into keys via
+`require("nvim-dapper.keymaps").apply_view_keymaps` and
+`apply_global_keymaps`. See `docs/keymaps.md` for the default tables and
+the override snippet.
 
 ### §3.4 enforcement (canonical example for sibling Group A views)
 

@@ -151,27 +151,33 @@ end
 ---`clear_on_terminate = false`), every visible row is overlaid with
 ---`DapperVariablesMeta` so the values fade.
 ---
----Returns a `paging_rows` map for the §6.2/§6.3 WoI recompute.
+---Returns a `paging_rows` map for the §6.2/§6.3 WoI recompute and a
+---`row_nodes` map from 1-indexed line number to the node represented by
+---the row, so the view's keymap dispatcher can resolve the cursor-row
+---node for `expand` / `collapse` / `load-more` / `retry` / `jump-to-source`.
 ---@param buf integer
 ---@param ns dapper.Namespace
 ---@param snapshot table
----@return table<integer, { ref: integer, total: integer|nil }>
+---@return table<integer, { ref: integer, total: integer|nil }>, table<integer, table>
 function M.render_tree(buf, ns, snapshot)
-  if not api.nvim_buf_is_valid(buf) then return {} end
+  if not api.nvim_buf_is_valid(buf) then return {}, {} end
 
   local watches = snapshot.watches or {}
   local rows    = snapshot.rows or {}
   local lines   = {}
   local extras  = {}
   local paging  = {}
+  -- 1-indexed line → node represented by the row.
+  local row_nodes = {}
 
   local indent_step = conventions.tree.indent_step
   local marker_open = conventions.tree.marker_expanded
   local marker_shut = conventions.tree.marker_collapsed
 
-  local function push(line, marks, paging_info)
+  local function push(line, marks, node, paging_info)
     lines[#lines + 1] = line
     extras[#extras + 1] = marks or {}
+    if node ~= nil then row_nodes[#lines] = node end
     if paging_info then paging[#lines] = paging_info end
   end
 
@@ -197,7 +203,7 @@ function M.render_tree(buf, ns, snapshot)
       push(body, {
         { col = #pad + #marker, end_col = #pad + #marker + #name, hl_group = "DapperVariablesName" },
         { col = lazy_start, end_col = #body, hl_group = "DapperVariablesMeta" },
-      })
+      }, v)
       -- Lazies are not auto-fetched; descent through them happens only
       -- when the user expands the lazy row (the expand handler issues
       -- the variables request for the lazy's reference).
@@ -207,7 +213,7 @@ function M.render_tree(buf, ns, snapshot)
       end
       return
     end
-    local val  = tostring(v.value or "")
+    local val  = tostring(v.value or ""):gsub("\r", ""):gsub("\n", " ")
     local body = pad .. marker .. name .. " = " .. val
     local marks = {}
     local name_start = #pad + #marker
@@ -222,7 +228,7 @@ function M.render_tree(buf, ns, snapshot)
         col = val_start, end_col = val_start + #val, hl_group = hl,
       }
     end
-    push(body, marks)
+    push(body, marks, v)
     if has_children and snapshot.expanded and snapshot.expanded[v.variablesReference] then
       local children = snapshot.variables_by_ref[v.variablesReference] or {}
       for _, c in ipairs(children) do render_child(c, depth + 1) end
@@ -234,7 +240,8 @@ function M.render_tree(buf, ns, snapshot)
         local body2 = more_pad .. string.format("Load more (%d remaining)", remaining)
         push(body2, {
           { col = #more_pad, end_col = #body2, hl_group = "DapperVariablesMeta" },
-        }, { ref = v.variablesReference, total = meta.total })
+        }, { variablesReference = v.variablesReference, total = meta.total },
+           { ref = v.variablesReference, total = meta.total })
       end
     end
   end
@@ -245,7 +252,7 @@ function M.render_tree(buf, ns, snapshot)
     local marks = {}
     local name_start = 0
     if row.error then
-      body = string.format("%s = %s", expr, row.error)
+      body = string.format("%s = %s", expr, tostring(row.error):gsub("\r", ""):gsub("\n", " "))
       marks[#marks + 1] = { col = 0, end_col = #expr, hl_group = "DapperVariablesName" }
       marks[#marks + 1] = { col = #expr + 3, end_col = #body, hl_group = "DapperVariablesError" }
     elseif row.result == nil then
@@ -260,7 +267,7 @@ function M.render_tree(buf, ns, snapshot)
         marker = (snapshot.expanded and snapshot.expanded[r.variablesReference])
           and (marker_open .. " ") or (marker_shut .. " ")
       end
-      local val = tostring(r.result or "")
+      local val = tostring(r.result or ""):gsub("\r", ""):gsub("\n", " ")
       body = marker .. expr .. " = " .. val
       name_start = #marker
       marks[#marks + 1] = {
@@ -275,7 +282,19 @@ function M.render_tree(buf, ns, snapshot)
         }
       end
     end
-    push(body, marks)
+    -- Top-level watch row: synthesize a node that carries both the
+    -- expression/index (for §10 mutations) and the evaluate result's
+    -- `variablesReference` (so `expand`/`collapse` work on the cursor row),
+    -- plus the `__watch_row` flag so `jump-to-source` short-circuits with
+    -- the "no source location" notify per spec §11.
+    local watch_node = {
+      __watch_row      = true,
+      index            = i,
+      expression       = expr,
+      variablesReference = (row.result and row.result.variablesReference) or 0,
+      result           = row.result,
+    }
+    push(body, marks, watch_node)
     -- Expanded child tree under this watch (only if the evaluate returned a
     -- variablesReference > 0 and the user has expanded the row).
     local r = row.result
@@ -291,7 +310,8 @@ function M.render_tree(buf, ns, snapshot)
         local body2 = pad .. string.format("Load more (%d remaining)", remaining)
         push(body2, {
           { col = #pad, end_col = #body2, hl_group = "DapperVariablesMeta" },
-        }, { ref = r.variablesReference, total = meta.total })
+        }, { variablesReference = r.variablesReference, total = meta.total },
+           { ref = r.variablesReference, total = meta.total })
       end
     end
   end
@@ -300,7 +320,7 @@ function M.render_tree(buf, ns, snapshot)
     -- Empty list, but render state is "tree" — fall back to the no-data
     -- empty state so the buffer never shows zero lines.
     M.render_empty_state(buf, ns, "no-data")
-    return paging
+    return paging, row_nodes
   end
 
   local was_modifiable = vim.bo[buf].modifiable
@@ -325,7 +345,7 @@ function M.render_tree(buf, ns, snapshot)
     end
   end
   vim.bo[buf].modifiable = was_modifiable
-  return paging
+  return paging, row_nodes
 end
 
 return M

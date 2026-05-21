@@ -1,0 +1,172 @@
+-- Section 4 tests for nvim-dapper.keymaps — buffer-local view-keymap
+-- installer behaviour.
+
+describe("nvim-dapper.keymaps apply_view_keymaps", function()
+  local keymaps, internal
+
+  local function reset_module(view_id)
+    package.loaded["nvim-dapper.panel.main"]              = nil
+    package.loaded["nvim-dapper.views." .. view_id]       = nil
+    package.loaded["nvim-dapper.views." .. view_id .. ".actions"] = nil
+    package.loaded["nvim-dapper.keymaps"]                 = nil
+    package.loaded["nvim-dapper.keymaps.global"]          = nil
+    package.loaded["nvim-dapper.keymaps._internal"]       = nil
+    package.loaded["nvim-dapper.keymaps.views"]           = nil
+    package.loaded["nvim-dapper.keymaps.merge"]           = nil
+  end
+
+  local function fresh_view(view_id)
+    reset_module(view_id)
+    local panel = require("nvim-dapper.panel.main")
+    panel.setup({})
+    local view = require("nvim-dapper.views." .. view_id)
+    view.setup({})
+    keymaps  = require("nvim-dapper.keymaps")
+    internal = require("nvim-dapper.keymaps._internal")
+    return view
+  end
+
+  local function new_scratch_buf()
+    return vim.api.nvim_create_buf(false, true)
+  end
+
+  it("4.3a first call installs maps for variables view", function()
+    local _ = fresh_view("variables")
+    local buf = new_scratch_buf()
+    keymaps.apply_view_keymaps(buf, "variables")
+    local maps = vim.api.nvim_buf_get_keymap(buf, "n")
+    assert.is_true(#maps > 0, "expected at least one buffer-local mapping")
+  end)
+
+  it("4.3b second call on same buffer is a no-op", function()
+    local _   = fresh_view("variables")
+    local buf = new_scratch_buf()
+    keymaps.apply_view_keymaps(buf, "variables")
+    local count_before = #vim.api.nvim_buf_get_keymap(buf, "n")
+    keymaps.apply_view_keymaps(buf, "variables")
+    local count_after  = #vim.api.nvim_buf_get_keymap(buf, "n")
+    assert.equal(count_before, count_after)
+  end)
+
+  it("4.3c every map has nowait/silent/noremap and non-empty desc", function()
+    local _   = fresh_view("variables")
+    local buf = new_scratch_buf()
+    keymaps.apply_view_keymaps(buf, "variables")
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      -- noremap reports as 1 / 0
+      assert.equal(1, m.noremap, "noremap should be 1 for " .. (m.lhs or "?"))
+      assert.equal(1, m.silent,  "silent should be 1 for "  .. (m.lhs or "?"))
+      assert.equal(1, m.nowait,  "nowait should be 1 for "  .. (m.lhs or "?"))
+      assert.is_truthy(m.desc and #m.desc > 0, "desc should be non-empty")
+    end
+  end)
+
+  it("4.3d pressing a mapped key calls the view's dispatch with the action", function()
+    local view = fresh_view("variables")
+    local buf  = new_scratch_buf()
+
+    -- Patch dispatch so we can observe the call.
+    local recorded
+    local orig_dispatch = view.dispatch
+    view.dispatch = function(action, ctx)  -- luacheck: ignore
+      recorded = { action = action, ctx = ctx }
+      return orig_dispatch(action, ctx)
+    end
+
+    keymaps.apply_view_keymaps(buf, "variables")
+    -- Find the buffer-local mapping for `<CR>` and invoke its RHS directly.
+    local rhs
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      if m.lhs == "<CR>" and m.callback then rhs = m.callback; break end
+    end
+    assert.is_function(rhs, "<CR> mapping should be installed")
+    -- Switch into the buffer so nvim_get_current_win() returns the buffer's window.
+    -- For this test it is sufficient to call the callback directly.
+    rhs()
+    assert.is_not_nil(recorded, "dispatch should have been invoked")
+    assert.equal("jump-to-source", recorded.action)
+    view.dispatch = orig_dispatch  -- luacheck: ignore
+  end)
+
+  it("4.3e overrides=false installs nothing", function()
+    local _   = fresh_view("variables")
+    local buf = new_scratch_buf()
+    keymaps.apply_view_keymaps(buf, "variables", false)
+    assert.equal(0, #vim.api.nvim_buf_get_keymap(buf, "n"))
+  end)
+
+  it("4.3f per-action false override skips that action", function()
+    local _   = fresh_view("variables")
+    local buf = new_scratch_buf()
+    keymaps.apply_view_keymaps(buf, "variables", { ["jump-to-source"] = false })
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      assert.is_not.equal("<CR>", m.lhs)
+      assert.is_not.equal("o",    m.lhs)
+    end
+    -- But other defaults still installed.
+    local has_l = false
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      if m.lhs == "l" then has_l = true end
+    end
+    assert.is_true(has_l, "non-disabled defaults should still be installed")
+  end)
+
+  it("4.3g unknown action raises and leaves buffer with no partial maps", function()
+    local _   = fresh_view("variables")
+    local buf = new_scratch_buf()
+    assert.has_error(function()
+      keymaps.apply_view_keymaps(buf, "variables", { ["expand-stack"] = "x" })
+    end)
+    assert.equal(0, #vim.api.nvim_buf_get_keymap(buf, "n"))
+  end)
+
+  it("array override binds multiple keys to the same action", function()
+    local _   = fresh_view("variables")
+    local buf = new_scratch_buf()
+    keymaps.apply_view_keymaps(buf, "variables", {
+      ["jump-to-source"] = { "<CR>", "<2-LeftMouse>", "gd" },
+    })
+    local seen = { ["<CR>"] = false, gd = false }
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      if m.lhs == "<CR>" then seen["<CR>"] = true end
+      if m.lhs == "gd"   then seen.gd      = true end
+    end
+    assert.is_true(seen["<CR>"])
+    assert.is_true(seen.gd)
+  end)
+
+  it("REPL submit installs as insert-mode binding by default", function()
+    local _   = fresh_view("repl")
+    local buf = new_scratch_buf()
+    keymaps.apply_view_keymaps(buf, "repl")
+    local insert_maps = vim.api.nvim_buf_get_keymap(buf, "i")
+    local has_cr = false
+    for _, m in ipairs(insert_maps) do
+      if m.lhs == "<CR>" then has_cr = true end
+    end
+    assert.is_true(has_cr, "expected insert-mode <CR> mapping for REPL submit")
+  end)
+
+  it("stack <CR> wrapper falls through to jump-to-source on sentinel", function()
+    local view = fresh_view("stack")
+    local buf  = new_scratch_buf()
+
+    -- Stub dispatch to return the sentinel from jump-to-frame and observe
+    -- the subsequent jump-to-source call.
+    local calls = {}
+    view.dispatch = function(action, _ctx)  -- luacheck: ignore
+      calls[#calls + 1] = action
+      if action == "jump-to-frame" then return "not-on-frame-row" end
+    end
+
+    keymaps.apply_view_keymaps(buf, "stack")
+    local rhs
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      if m.lhs == "<CR>" and m.callback then rhs = m.callback end
+    end
+    assert.is_function(rhs)
+    rhs()
+    assert.equal("jump-to-frame",  calls[1])
+    assert.equal("jump-to-source", calls[2])
+  end)
+end)

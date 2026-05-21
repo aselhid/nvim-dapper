@@ -62,6 +62,10 @@ local CONFIG_VALIDATORS = {
 
 local config = vim.deepcopy(CONFIG_DEFAULTS)
 
+-- User-supplied keymap overrides for this view; pulled off `opts.keymaps`
+-- in `M.setup` and consumed by `on_mount`.
+local keymaps_opt = nil
+
 local function validate_and_apply_opts(opts)
   if type(opts) ~= "table" then
     error("[nvim-dapper.views.repl] setup: opts must be a table", 3)
@@ -161,6 +165,8 @@ local function on_mount(buf, _ctx)
   -- 1. Pool namespace.
   namespace = get_pool().concern(CONCERN_NAME)
   get_pool().track(namespace, buf)
+
+  require("nvim-dapper.keymaps").apply_view_keymaps(buf, "repl", keymaps_opt)
 
   -- 2. Inject references into fetch.
   fetch._inject({
@@ -392,7 +398,13 @@ end
 
 ---@param opts table|nil
 function M.setup(opts)
-  validate_and_apply_opts(opts or {})
+  opts = opts or {}
+  if opts.keymaps ~= nil then
+    keymaps_opt = opts.keymaps
+    opts = vim.tbl_extend("force", {}, opts)
+    opts.keymaps = nil
+  end
+  validate_and_apply_opts(opts)
 
   if not registered then
     register_actions()
@@ -426,6 +438,7 @@ function M._reset()
   end
   fetch._reset()
   handlers = {}
+  keymaps_opt = nil
   namespace         = nil
   source_win_candidate = nil
   guard_handle      = nil

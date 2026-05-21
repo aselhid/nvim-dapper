@@ -65,16 +65,19 @@ end
 ---visibly fades out without re-issuing requests.
 ---
 ---Returns a `paging_rows` map from 1-indexed line number to
----`{ ref, total }` for every "Load more" affordance the renderer emitted.
----The view module hands this to
----`fetch._set_paging_rows` so the §6.2/§6.3 WoI recompute can target the
----right rows.
+---`{ ref, total }` for every "Load more" affordance the renderer emitted,
+---and a `row_nodes` map from 1-indexed line number to the node the row
+---represents (a scope, a variable, or a `{ variablesReference, total }`
+---synthetic node for paging affordances). The view module stores
+---`row_nodes` so the keymap-driven action dispatcher can resolve the node
+---under the cursor (named-action surface §3.4 expects `node` to be filled
+---in for `expand` / `collapse` / `load-more` / `retry` / `jump-to-source`).
 ---@param buf integer
 ---@param ns dapper.Namespace
 ---@param snapshot { scopes: table[]|nil, variables_by_ref: table<integer, table[]>, greyed: boolean }
----@return table<integer, { ref: integer, total: integer|nil }>
+---@return table<integer, { ref: integer, total: integer|nil }>, table<integer, table>
 function M.render_tree(buf, ns, snapshot)
-  if not api.nvim_buf_is_valid(buf) then return {} end
+  if not api.nvim_buf_is_valid(buf) then return {}, {} end
 
   local marker_open  = conventions.tree.marker_expanded
   local marker_shut  = conventions.tree.marker_collapsed
@@ -92,9 +95,15 @@ function M.render_tree(buf, ns, snapshot)
   -- to the view so the §6.3 viewport recompute can resolve "which ref is
   -- this Load-more row for?" without a separate buffer-scan.
   local paging_rows = {}
-  local function push(line, marks, paging_info)
+  -- Map of 1-indexed line numbers → node represented by the row, used by
+  -- the view's action dispatcher to resolve the node under the cursor.
+  local row_nodes = {}
+  local function push(line, marks, node, paging_info)
     lines[#lines + 1] = line
     extras[#extras + 1] = marks or {}
+    if node ~= nil then
+      row_nodes[#lines] = node
+    end
     if paging_info then
       paging_rows[#lines] = paging_info
     end
@@ -148,10 +157,10 @@ function M.render_tree(buf, ns, snapshot)
       local lazy_start = #pad + #marker + #(v.name or "?") + 1
       push(body, {
         { col = lazy_start, end_col = #body, hl_group = "DapperVariablesMeta" },
-      })
+      }, v)
     else
       local name = v.name or "?"
-      local val  = tostring(v.value or "")
+      local val  = tostring(v.value or ""):gsub("\r", ""):gsub("\n", " ")
       local body = pad .. marker .. name .. " = " .. val
       local marks = {}
       local name_start = #pad + #marker
@@ -166,7 +175,7 @@ function M.render_tree(buf, ns, snapshot)
           col = val_start, end_col = val_start + #val, hl_group = hl,
         }
       end
-      push(body, marks)
+      push(body, marks, v)
     end
     -- Recurse into expanded children.
     if has_children and snapshot.expanded and snapshot.expanded[v.variablesReference] then
@@ -181,18 +190,29 @@ function M.render_tree(buf, ns, snapshot)
         local body = more_pad .. string.format("Load more (%d remaining)", remaining)
         push(body, {
           { col = #more_pad, end_col = #body, hl_group = "DapperVariablesMeta" },
-        }, { ref = v.variablesReference, total = meta.total })
+        }, { variablesReference = v.variablesReference, total = meta.total },
+           { ref = v.variablesReference, total = meta.total })
       end
     end
   end
 
   for _, scope in ipairs(snapshot.scopes or {}) do
-    local marker = scope.expensive and marker_shut or marker_open
+    -- Scope expansion is tristate via `snapshot.expanded`:
+    --   true  → user-expanded (overrides expensive default)
+    --   false → user-collapsed (overrides non-expensive default)
+    --   nil   → use `expensive` as the default (collapsed if expensive,
+    --           expanded otherwise)
+    local exp_state = snapshot.expanded and snapshot.expanded[scope.variablesReference]
+    local is_expanded
+    if exp_state == true then is_expanded = true
+    elseif exp_state == false then is_expanded = false
+    else is_expanded = not scope.expensive end
+    local marker = is_expanded and marker_open or marker_shut
     push(indent1 .. marker .. " " .. (scope.name or "?"), {
       { col = #indent1 + #marker + 1, end_col = #indent1 + #marker + 1 + #(scope.name or "?"),
         hl_group = "DapperVariablesName" },
-    })
-    if not scope.expensive then
+    }, scope)
+    if is_expanded then
       local vars = snapshot.variables_by_ref[scope.variablesReference] or {}
       for _, v in ipairs(vars) do render_var(v, 2) end
       -- §8.1 paging marker for the scope's direct children.
@@ -203,14 +223,15 @@ function M.render_tree(buf, ns, snapshot)
         local body = indent2 .. string.format("Load more (%d remaining)", remaining)
         push(body, {
           { col = #indent2, end_col = #body, hl_group = "DapperVariablesMeta" },
-        }, { ref = scope.variablesReference, total = meta.total })
+        }, { variablesReference = scope.variablesReference, total = meta.total },
+           { ref = scope.variablesReference, total = meta.total })
       end
     end
   end
 
   -- §9.5: an error at the scopes level renders as a single error row.
   if snapshot.scopes_error and (#lines == 0 or not snapshot.scopes) then
-    local body = "  scopes error: " .. tostring(snapshot.scopes_error)
+    local body = "  scopes error: " .. tostring(snapshot.scopes_error):gsub("\r", ""):gsub("\n", " ")
     push(body, {
       { col = 0, end_col = #body, hl_group = "DapperVariablesError" },
     })
@@ -246,7 +267,7 @@ function M.render_tree(buf, ns, snapshot)
     end
   end
   vim.bo[buf].modifiable = was_modifiable
-  return paging_rows
+  return paging_rows, row_nodes
 end
 
 return M

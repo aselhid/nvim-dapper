@@ -1,0 +1,132 @@
+--- Per-view default keymap tables for nvim-dapper.
+---
+--- Data only: each entry is the value-grammar input to
+--- `nvim-dapper.keymaps.merge.resolve`. The installer in
+--- `nvim-dapper.keymaps.init` reads these tables, applies the per-view
+--- user overrides, and binds the resulting mappings buffer-locally.
+---
+--- Policy invariants enforced at module-load by `_assert_namespace_safe`:
+---   * No default key may start with `<leader>d` (reserved for AI features
+---     per `project.md` §3.10).
+---   * No default key may be a function key `<F1>`..`<F12>` or
+---     `<S-F1>`..`<S-F12>` (reserved for the opt-in global layer).
+---
+--- The defaults follow Neovim list-view idiom: `<CR>` / `o` for go-to,
+--- `l`/`h` for expand/collapse, `zR`/`zM` for descend-all, `r` for retry,
+--- `]p` for load-more paging, per-view letter keys for view-specific
+--- actions. REPL submit / recall keys are insert-mode bindings expressed
+--- via the `{ mode, lhs }` record grammar; everything else defaults to
+--- normal mode.
+
+local M = {}
+
+-- Reused literal value tables; consumers always receive a deep copy via
+-- the merge layer, so it is safe to share these literals across views.
+local universal = {
+  ["jump-to-source"]        = { "<CR>", "o", "<2-LeftMouse>" },
+  ["expand"]                = { "<Tab>", "l" },
+  ["collapse"]              = "h",
+  ["expand-all-children"]   = "zR",
+  ["collapse-all-children"] = "zM",
+  ["retry"]                 = "r",
+  ["load-more"]             = "]p",
+}
+
+local function clone(t)
+  local out = {}
+  for k, v in pairs(t) do out[k] = v end
+  return out
+end
+
+local variables_defaults = clone(universal)
+
+-- Stack view: `<CR>` belongs to `jump-to-frame` (with the not-on-frame-row
+-- sentinel falling back to `jump-to-source` at the installer wrapper, per
+-- spec D7). To avoid double-binding `<CR>`, the stack view's
+-- `jump-to-source` default omits `<CR>`.
+local stack_defaults = clone(universal)
+stack_defaults["jump-to-source"] = { "o", "<2-LeftMouse>" }
+stack_defaults["jump-to-frame"]  = { "<CR>", "<C-]>" }
+
+local breakpoints_defaults = clone(universal)
+breakpoints_defaults["toggle-enabled"] = "t"
+breakpoints_defaults["remove"]         = "dd"
+breakpoints_defaults["edit-condition"] = "e"
+
+local watches_defaults = clone(universal)
+watches_defaults["add-watch"]              = "a"
+watches_defaults["remove-watch"]           = "dd"
+watches_defaults["edit-watch-expression"]  = "e"
+
+local repl_defaults = clone(universal)
+repl_defaults["submit"]           = { mode = "i", lhs = "<CR>" }
+repl_defaults["recall-previous"]  = { mode = "i", lhs = "<C-p>" }
+repl_defaults["recall-next"]      = { mode = "i", lhs = "<C-n>" }
+repl_defaults["clear-transcript"] = "<C-l>"
+
+local output_defaults = {
+  ["jump-to-source"] = { "<CR>", "o", "<2-LeftMouse>" },
+  ["clear-output"]   = "<C-l>",
+}
+
+M.defaults = {
+  variables   = variables_defaults,
+  stack       = stack_defaults,
+  breakpoints = breakpoints_defaults,
+  watches     = watches_defaults,
+  repl        = repl_defaults,
+  output      = output_defaults,
+}
+
+-- ─── Namespace-safety policy ────────────────────────────────────────────
+--
+-- Verifies that no default key falls into a namespace reserved for the AI
+-- feature surface (`<leader>d*`) or for the opt-in global layer
+-- (function keys `<F[12]?[0-9]>` and `<S-F[12]?[0-9]>`).
+
+local function lhs_starts_with(lhs, prefix)
+  return type(lhs) == "string" and lhs:sub(1, #prefix):lower() == prefix:lower()
+end
+
+local function lhs_is_function_key(lhs)
+  if type(lhs) ~= "string" then return false end
+  return lhs:lower():match("^<f%d+>$") ~= nil
+      or lhs:lower():match("^<s%-f%d+>$") ~= nil
+end
+
+local function iter_keys(value, sink)
+  if type(value) == "string" then
+    sink(value)
+  elseif type(value) == "table" then
+    if type(value.lhs) == "string" then
+      sink(value.lhs)
+    else
+      for _, v in ipairs(value) do iter_keys(v, sink) end
+    end
+  end
+end
+
+function M._assert_namespace_safe()
+  for view_id, table_ in pairs(M.defaults) do
+    for action, value in pairs(table_) do
+      iter_keys(value, function(lhs)
+        if lhs_starts_with(lhs, "<leader>d") then
+          error(string.format(
+            "[nvim-dapper.keymaps.views] %s.%s default %q uses reserved AI namespace <leader>d",
+            view_id, action, lhs
+          ), 2)
+        end
+        if lhs_is_function_key(lhs) then
+          error(string.format(
+            "[nvim-dapper.keymaps.views] %s.%s default %q uses function-key namespace reserved for the global layer",
+            view_id, action, lhs
+          ), 2)
+        end
+      end)
+    end
+  end
+end
+
+M._assert_namespace_safe()
+
+return M

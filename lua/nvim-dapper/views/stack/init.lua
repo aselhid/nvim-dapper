@@ -61,6 +61,10 @@ local CONFIG_VALIDATORS = {
 
 local config = vim.deepcopy(CONFIG_DEFAULTS)
 
+-- User-supplied keymap overrides for this view. Pulled off `opts.keymaps`
+-- in `M.setup` and consumed by `on_mount`. `false` disables the layer.
+local keymaps_opt = nil
+
 local function validate_and_apply_opts(opts)
   if type(opts) ~= "table" then
     error("[nvim-dapper.views.stack] setup: opts must be a table", 3)
@@ -126,6 +130,8 @@ end
 local function on_mount(buf, _ctx)
   namespace = get_pool().concern(CONCERN_NAME)
   get_pool().track(namespace, buf)
+
+  require("nvim-dapper.keymaps").apply_view_keymaps(buf, "stack", keymaps_opt)
 
   -- Inject runtime refs into fetch.
   fetch._inject({
@@ -345,6 +351,10 @@ local function register_actions()
     fetch.request_next_page(row.thread_id)
   end)
 
+  -- Returns the sentinel string "not-on-frame-row" when the cursor row
+  -- carries no frame id. Callers (the keymaps installer for `<CR>` precedence)
+  -- use this sentinel to fall through to `jump-to-source`. All other code
+  -- paths return nil as before.
   actions.action("jump-to-frame", function(ctx, _node)
     local row = resolve_row(ctx)
     if row == nil or row.kind ~= "frame" then
@@ -352,7 +362,7 @@ local function register_actions()
         "[nvim-dapper.views.stack] jump-to-frame: not a frame row",
         vim.log.levels.INFO
       )
-      return
+      return "not-on-frame-row"
     end
     local sess = get_session()
     local focused_thread = sess.current_thread and sess.current_thread() or nil
@@ -381,7 +391,13 @@ end
 
 ---@param opts table|nil
 function M.setup(opts)
-  validate_and_apply_opts(opts or {})
+  opts = opts or {}
+  if opts.keymaps ~= nil then
+    keymaps_opt = opts.keymaps
+    opts = vim.tbl_extend("force", {}, opts)
+    opts.keymaps = nil
+  end
+  validate_and_apply_opts(opts)
 
   if not registered then
     register_actions()
@@ -426,6 +442,7 @@ function M._reset()
   end
   fetch._reset()
   actions._reset()
+  keymaps_opt = nil
   namespace = nil
   source_win_candidate = nil
   registered = false

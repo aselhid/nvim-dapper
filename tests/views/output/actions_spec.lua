@@ -43,32 +43,21 @@ describe("output-view named actions", function()
     assert.is_truthy(tostring(err):find("nope"), "error should mention the unknown action name")
   end)
 
-  -- 3.5: view installs zero keymaps after mount and focus
-  it("3.5 view installs zero keymaps after mount and focus", function()
+  -- 3.5: view installs buffer-local default keymaps after mount (the spec
+  -- inverted "zero keymaps" — see add-debugger-keybinds).
+  it("3.5 view installs buffer-local default keymaps after mount", function()
     panel = fresh()
     view = require("nvim-dapper.views.output")
     view.setup({})
-
-    local keymap_calls = 0
-    local orig = vim.keymap and vim.keymap.set
-    if orig then
-      vim.keymap.set = function(...)  -- luacheck: ignore
-        keymap_calls = keymap_calls + 1
-        return orig(...)
+    panel.open("output")
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+    local dapper_maps = 0
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      if m.buffer == buf and (m.desc or ""):find("nvim-dapper.output", 1, true) then
+        dapper_maps = dapper_maps + 1
       end
     end
-    local orig_buf_set = vim.api.nvim_buf_set_keymap
-    vim.api.nvim_buf_set_keymap = function(...)  -- luacheck: ignore
-      keymap_calls = keymap_calls + 1
-      return orig_buf_set(...)
-    end
-
-    panel.open("output")
-
-    if orig then vim.keymap.set = orig end  -- luacheck: ignore
-    vim.api.nvim_buf_set_keymap = orig_buf_set  -- luacheck: ignore
-
-    assert.equals(0, keymap_calls, "view must install zero keymaps")
+    assert.is_true(dapper_maps > 0, "expected default keymaps to be installed")
   end)
 
   -- 7.5: clear-output empties the entry list and re-renders empty state

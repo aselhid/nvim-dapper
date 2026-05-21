@@ -62,6 +62,11 @@ local CONFIG_VALIDATORS = {
 
 local config = vim.deepcopy(CONFIG_DEFAULTS)
 
+-- User-supplied keymap overrides for this view. Pulled off `opts.keymaps`
+-- in `M.setup` and consumed by `on_mount`. `false` disables the layer for
+-- this view entirely.
+local keymaps_opt = nil
+
 local function validate_and_apply_opts(opts)
   if type(opts) ~= "table" then
     error("[nvim-dapper.views.variables] setup: opts must be a table", 3)
@@ -109,6 +114,12 @@ local debounce_timer_handle = nil
 ---@type integer|nil  augroup hosting CursorMoved/WinScrolled autocmds (§6.3)
 local viewport_augroup = nil
 
+---Row → node map populated by `render`. Consumed by the action-dispatch
+---node resolver so keymap-driven `expand`/`collapse`/`load-more`/`retry`/
+---`jump-to-source` invocations find the node under the cursor.
+---@type table<integer, table>
+local last_row_nodes = {}
+
 -- ─── Highlight default-links ────────────────────────────────────────────────
 --
 -- The `DapperVariables*` `hi default link` defaults are installed by the
@@ -135,6 +146,9 @@ local function on_mount(buf, _ctx)
   -- 1. Pool namespace.
   namespace = get_pool().concern(CONCERN_NAME)
   get_pool().track(namespace, buf)
+
+  -- Buffer-local keymaps. Idempotent per buffer.
+  require("nvim-dapper.keymaps").apply_view_keymaps(buf, "variables", keymaps_opt)
 
   -- 2. Highlight groups are installed transitively by the conventions
   --    module's first-require side-effect (see top-of-file `require`).
@@ -191,6 +205,7 @@ local function on_unmount(_buf, _ctx)
     pcall(vim.api.nvim_clear_autocmds, { group = viewport_augroup })
   end
   fetch._reset()
+  last_row_nodes = {}
   -- Clear extmarks across all tracked buffers for our concern. Note: this
   -- only clears the marks, not the namespace handle itself — concern
   -- namespaces are plugin-lifetime and remain cached in the pool, so
@@ -274,12 +289,15 @@ local function render(buf, ctx)
   local paging_rows = nil
   if r == "no-session" or r == "session-pending" then
     tree.render_empty_state(buf, namespace, r)
+    last_row_nodes = {}
   elseif r == "loading" then
     tree.render_loading_scopes(buf, namespace)
+    last_row_nodes = {}
   elseif r == "tree" then
-    paging_rows = tree.render_tree(buf, namespace, snapshot)
+    paging_rows, last_row_nodes = tree.render_tree(buf, namespace, snapshot)
   else
     tree.render_empty_state(buf, namespace, "no-data")
+    last_row_nodes = {}
   end
   -- §6.3: post-render WoI recompute. Publish the row→paging-ref map first
   -- so the recompute walks the freshly rendered affordance rows.
@@ -291,7 +309,21 @@ end
 
 -- ─── Action handlers (stubs for now; sections 5–11 wire the real logic) ─────
 
+---Resolve the node under the cursor from the row→node map captured by the
+---most recent render. Returns nil when there is no panel window, the row
+---is unknown, or the cursor sits on a placeholder/empty row.
+---@param ctx table
+---@return table|nil
+local function resolve_node_at_cursor(ctx)
+  if not ctx then return nil end
+  local win = ctx.win
+  if not win or not api.nvim_win_is_valid(win) then return nil end
+  local line = api.nvim_win_get_cursor(win)[1]
+  return last_row_nodes[line]
+end
+
 local function register_actions()
+  actions._set_node_resolver(resolve_node_at_cursor)
   actions.action("expand",   function(_ctx, node) fetch.expand_node(node)   end)
   actions.action("collapse", function(_ctx, node) fetch.collapse_node(node) end)
   actions.action("expand-all-children",   function(_ctx, _node) end)
@@ -353,7 +385,15 @@ end
 
 ---@param opts table|nil
 function M.setup(opts)
-  validate_and_apply_opts(opts or {})
+  opts = opts or {}
+  -- Pull `keymaps` aside before config validation; it is a separate
+  -- concern handled by `nvim-dapper.keymaps` and is consumed in `on_mount`.
+  if opts.keymaps ~= nil then
+    keymaps_opt = opts.keymaps
+    opts = vim.tbl_extend("force", {}, opts)
+    opts.keymaps = nil
+  end
+  validate_and_apply_opts(opts)
 
   -- Actions are registered unconditionally so `view.dispatch` works even in
   -- tests that exercise the action surface without a panel.
@@ -405,7 +445,9 @@ function M._reset()
   end
   fetch._reset()
   actions._reset()
+  keymaps_opt = nil
   namespace = nil
+  last_row_nodes = {}
   source_win_candidate = nil
   -- §12.8: clearing `registered` here is exactly what makes a subsequent
   -- `view.setup({})` re-invoke `panel.register_view`. If the panel was

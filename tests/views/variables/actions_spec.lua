@@ -44,20 +44,17 @@ describe("variables-view named-action surface", function()
     assert.is_truthy(err:find("nope"))
   end)
 
-  it("3.5 the view installs zero keymaps after mount and focus", function()
-    -- Open the panel — this mounts + focuses the variables view.
+  it("3.5 the view installs buffer-local default keymaps after mount", function()
+    -- Per add-debugger-keybinds: view-local defaults are always-on. Pressing
+    -- the bundled keys must route through the view's `dispatch`.
     panel.open("variables")
     local buf = vim.api.nvim_win_get_buf(panel.get_win())
 
     local buf_maps = vim.api.nvim_buf_get_keymap(buf, "n")
-    -- We can't assert "exactly zero" globally (the test harness may have
-    -- user mappings), but we CAN assert nothing was installed by the view:
-    -- buffer-local keymap count for the view's scratch buffer must be 0.
     local view_installed = 0
     for _, m in ipairs(buf_maps) do
-      -- buffer-local maps appear here only if they were set on this buf.
       if m.buffer == buf then view_installed = view_installed + 1 end
     end
-    assert.equals(0, view_installed)
+    assert.is_true(view_installed > 0, "expected default keymaps to be installed")
   end)
 end)

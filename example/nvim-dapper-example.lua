@@ -1,0 +1,67 @@
+-- nvim-dapper manual test config.
+-- Drop this into Neovim's init.lua (or source it) while developing.
+-- Assumes:
+--   - nvim-dap at ~/.local/share/nvim/lazy/nvim-dap
+--   - js-debug-adapter installed via Mason at the default path below
+--   - plenary.nvim at ~/.local/share/nvim/lazy/plenary.nvim
+
+-- Add plugin paths to runtimepath (adjust if using a different plugin manager).
+vim.opt.runtimepath:append(vim.fn.expand("~/.local/share/nvim/lazy/nvim-dap"))
+vim.opt.runtimepath:append(vim.fn.expand("~/.local/share/nvim/lazy/plenary.nvim"))
+-- Add nvim-dapper itself (when launched from repo root).
+vim.opt.runtimepath:append(vim.fn.getcwd())
+
+local JS_DEBUG = vim.fn.expand(
+  "~/.local/share/nvim/mason/packages/js-debug-adapter/js-debug/src/dapDebugServer.js"
+)
+
+-- ── nvim-dap adapter ────────────────────────────────────────────────────────
+
+local dap = require("dap")
+
+dap.adapters["pwa-node"] = {
+  type = "server",
+  host = "localhost",
+  port = "${port}",
+  executable = {
+    command = "node",
+    args = { JS_DEBUG, "${port}" },
+  },
+}
+
+-- ── Launch config ────────────────────────────────────────────────────────────
+
+dap.configurations.javascript = {
+  {
+    type    = "pwa-node",
+    request = "launch",
+    name    = "Debug example.js",
+    program = "${workspaceFolder}/example/example.js",
+    cwd     = "${workspaceFolder}",
+    console = "integratedTerminal",
+    stopOnEntry = false,
+  },
+}
+
+-- ── nvim-dapper setup ────────────────────────────────────────────────────────
+
+require("nvim-dapper").setup({
+  panel = {
+    -- Panel opens on the right, 50 cols wide.
+    position = "right",
+    width    = 50,
+  },
+})
+
+-- ── Keymaps ──────────────────────────────────────────────────────────────────
+
+local map = function(lhs, rhs, desc)
+  vim.keymap.set("n", lhs, rhs, { silent = true, desc = desc })
+end
+
+map("<F5>",  dap.continue,          "DAP: Continue / start")
+map("<F10>", dap.step_over,         "DAP: Step over")
+map("<F11>", dap.step_into,         "DAP: Step into")
+map("<F12>", dap.step_out,          "DAP: Step out")
+map("<leader>db", dap.toggle_breakpoint, "DAP: Toggle breakpoint")
+map("<leader>dp", function() require("nvim-dapper.panel.main").open() end, "DAP: Open panel")

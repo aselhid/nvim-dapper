@@ -87,7 +87,7 @@ end
 ---@param v table  DAP EvaluateResponse body
 ---@return string, dapper.repl.Mark[]
 function M.render_value(v)
-  local val  = tostring(v.result or "")
+  local val  = tostring(v.result or ""):gsub("\r", ""):gsub("\n", " ")
   local hl   = value_hl(v)
   local marks = {}
   if hl then
@@ -102,7 +102,7 @@ end
 ---@return string, dapper.repl.Mark[]
 function M.render_subtree_root(v, expanded)
   local marker = expanded and (MARKER_OPEN .. " ") or (MARKER_SHUT .. " ")
-  local val    = tostring(v.result or "")
+  local val    = tostring(v.result or ""):gsub("\r", ""):gsub("\n", " ")
   local line   = marker .. val
   local marks  = {
     { col = 0, end_col = #marker + #val, hl_group = "DapperVariablesObject" },
@@ -114,7 +114,7 @@ end
 ---@param msg string
 ---@return string, dapper.repl.Mark[]
 function M.render_error(msg)
-  local line  = tostring(msg)
+  local line  = tostring(msg):gsub("\r", ""):gsub("\n", " ")
   local marks = { { col = 0, end_col = #line, hl_group = "DapperVariablesError" } }
   return line, marks
 end
@@ -141,7 +141,7 @@ local function render_children(lines, marks, entry, ref, depth, paging)
         and (MARKER_OPEN .. " ") or (MARKER_SHUT .. " ")
     end
     local name = v.name or "?"
-    local val  = tostring(v.value or "")
+    local val  = tostring(v.value or ""):gsub("\r", ""):gsub("\n", " ")
     local body = pad .. marker .. name .. " = " .. val
     local ms   = {}
     local ns   = #pad + #marker

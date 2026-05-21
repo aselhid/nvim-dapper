@@ -605,8 +605,14 @@ end
 -- `add-debugger-keybinds`. Reject `vim.keymap.set`,
 -- `vim.api.nvim_buf_set_keymap`, `vim.api.nvim_set_keymap`, and `:map`-family
 -- commands from any file under `lua/nvim-dapper/views/`.
-local function rule_view_no_keymaps(src, tokens, in_view_module)
-  if not in_view_module then return {} end
+-- keymap-isolation rule (add-debugger-keybinds §7). Every `vim.keymap.set`,
+-- `vim.api.nvim_set_keymap`, `vim.api.nvim_buf_set_keymap`, and `:map`-family
+-- command in the plugin is owned by `lua/nvim-dapper/keymaps/`. All other
+-- files under `lua/nvim-dapper/` must publish named actions and call
+-- `require("nvim-dapper.keymaps").apply_*` to install bindings.
+local function rule_keymap_isolation(src, tokens, in_keymaps_module)
+  if in_keymaps_module then return {} end
+  local advice = " — install bindings via require(\"nvim-dapper.keymaps\").apply_view_keymaps / apply_global_keymaps"
   local violations = {}
   for i, t in ipairs(tokens) do
     if t.kind == "id" and t.value == "vim" then
@@ -617,16 +623,16 @@ local function rule_view_no_keymaps(src, tokens, in_view_module)
       if p1 and p1.value == "." and id1 and id1.value == "keymap"
          and p2 and p2.value == "." and id2 and id2.value == "set" then
         violations[#violations + 1] = {
-          line = t.line, rule = "view-no-keymaps",
-          msg = "vim.keymap.set is owned by add-debugger-keybinds; views must publish named actions instead",
+          line = t.line, rule = "keymap-isolation",
+          msg = "vim.keymap.set is owned by nvim-dapper.keymaps" .. advice,
         }
       end
     end
     if t.kind == "id"
        and (t.value == "nvim_buf_set_keymap" or t.value == "nvim_set_keymap") then
       violations[#violations + 1] = {
-        line = t.line, rule = "view-no-keymaps",
-        msg = t.value .. " is owned by add-debugger-keybinds; views must publish named actions instead",
+        line = t.line, rule = "keymap-isolation",
+        msg = t.value .. " is owned by nvim-dapper.keymaps" .. advice,
       }
     end
   end
@@ -643,8 +649,8 @@ local function rule_view_no_keymaps(src, tokens, in_view_module)
     if payload:match("[\"'%[]%s*[invocxstl]?n?o?r?e?map%f[%W]")
        or payload:match("[\"'%[]%s*map%f[%W]") then
       violations[#violations + 1] = {
-        line = line, rule = "view-no-keymaps",
-        msg = "vim.cmd :map-family commands are owned by add-debugger-keybinds; views must publish named actions instead",
+        line = line, rule = "keymap-isolation",
+        msg = "vim.cmd :map-family commands are owned by nvim-dapper.keymaps" .. advice,
       }
     end
     idx = e + 1
@@ -1208,6 +1214,12 @@ local function is_view_module(path)
   return path:find("/nvim%-dapper/views/") ~= nil
 end
 
+-- The single nvim-dapper.keymaps module owns every keymap installation
+-- in the plugin (add-debugger-keybinds §7).
+local function is_keymaps_module(path)
+  return path:find("/nvim%-dapper/keymaps/") ~= nil
+end
+
 local function is_nvim_dapper_lua(path)
   return path:find("/lua/nvim%-dapper/") ~= nil
 end
@@ -1234,7 +1246,7 @@ local function lint_file(path)
     for _, v in ipairs(rule_window_ownership(src, tokens, in_panel)) do all[#all + 1] = v end
   end
   for _, v in ipairs(rule_panel_no_dap(src, is_panel_main_module(path))) do all[#all + 1] = v end
-  for _, v in ipairs(rule_view_no_keymaps(src, tokens, is_view_module(path))) do all[#all + 1] = v end
+  for _, v in ipairs(rule_keymap_isolation(src, tokens, is_keymaps_module(path))) do all[#all + 1] = v end
   for _, v in ipairs(rule_view_no_dap_alias(src, is_view_module(path))) do all[#all + 1] = v end
   for _, v in ipairs(rule_conventions_shadow(tokens, path)) do all[#all + 1] = v end
   for _, v in ipairs(rule_old_conventions_path(src)) do all[#all + 1] = v end

@@ -60,6 +60,10 @@ local CONFIG_VALIDATORS = {
 
 local config = vim.deepcopy(CONFIG_DEFAULTS)
 
+-- User-supplied keymap overrides for this view; pulled off `opts.keymaps`
+-- in `M.setup` and consumed by `on_mount`.
+local keymaps_opt = nil
+
 local function validate_and_apply_opts(opts)
   if type(opts) ~= "table" then
     error("[nvim-dapper.views.breakpoints] setup: opts must be a table", 3)
@@ -263,6 +267,8 @@ local function on_mount(buf, _ctx)
   namespace = get_pool().concern(CONCERN_NAME)
   get_pool().track(namespace, buf)
   install_disabled_highlight()
+
+  require("nvim-dapper.keymaps").apply_view_keymaps(buf, "breakpoints", keymaps_opt)
 
   -- Wire preview cache → re-render the panel when a read completes.
   preview._set_on_complete(function(_path)
@@ -797,7 +803,13 @@ end
 
 ---@param opts table|nil
 function M.setup(opts)
-  validate_and_apply_opts(opts or {})
+  opts = opts or {}
+  if opts.keymaps ~= nil then
+    keymaps_opt = opts.keymaps
+    opts = vim.tbl_extend("force", {}, opts)
+    opts.keymaps = nil
+  end
+  validate_and_apply_opts(opts)
 
   if not registered then
     register_actions()
@@ -839,6 +851,7 @@ function M._reset()
   end
   preview._reset()
   actions._reset()
+  keymaps_opt = nil
   namespace = nil
   source_win_candidate = nil
   registered = false
