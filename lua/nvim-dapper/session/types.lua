@@ -44,7 +44,7 @@
 ---@field session_id dapper.SessionId
 ---@field focused_thread_id integer|nil     -- sticky focus; persists across continued
 ---@field frame_id integer|nil              -- frame of the focused thread when stopped
----@field last_frame_id_seen integer|nil    -- last frame id observed (for frame_changed dedup)
+---@field last_frame_id_seen integer|nil|false  -- last frame id observed; false = before first stop (initial-pause sentinel)
 ---@field stopped_threads table<integer, boolean>  -- threads currently in stopped state
 ---@field initialized boolean
 ---@field terminated_paths table<string, boolean>  -- which termination events have arrived

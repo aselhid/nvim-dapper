@@ -89,7 +89,7 @@ local function new_entry(session_id)
     session_id       = session_id,
     focused_thread_id = nil,
     frame_id         = nil,
-    last_frame_id_seen = nil,
+    last_frame_id_seen = false,
     stopped_threads  = {},
     initialized      = false,
     terminated_paths = {},
@@ -250,7 +250,7 @@ end
 local function maybe_emit_frame_changed(session_id, new_frame_id)
   local entry = sessions[session_id]
   if not entry then return end
-  if entry.last_frame_id_seen == nil then return end  -- initial-pause exception
+  if entry.last_frame_id_seen == false then return end  -- initial-pause exception
   if new_frame_id == entry.last_frame_id_seen then return end
   entry.frame_id = new_frame_id
   entry.last_frame_id_seen = new_frame_id
