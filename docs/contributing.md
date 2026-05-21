@@ -432,6 +432,24 @@ The following identifiers are reserved by the REPL view
   this by banning all filesystem-read and filesystem-write primitives
   unconditionally inside `lua/nvim-dapper/views/repl/`.
 
+The following identifiers are reserved by the output view
+(`add-output-view`) and MUST NOT be reused by other modules:
+
+- Session-manager subscriber id: `"output-view"`.
+- Extmark-pool concern name: `"output-view"`.
+- Panel view id: `"output"` / human name: `"Output"`.
+- Filetype: `dapper-output`.
+- Named actions published by the output view module: `jump-to-source`
+  (universal convention) and `clear-output` (view-local).
+- Highlight groups: `DapperOutputStdout` (default-linked to `Normal`),
+  `DapperOutputStderr` (default-linked to `DiagnosticError`),
+  `DapperOutputConsole` (default-linked to `Comment`),
+  `DapperOutputTelemetry` (default-linked to `NonText`).
+- **No on-disk state.** The output view writes no files under
+  `stdpath('data')/nvim-dapper/`. The CI lint (`output-no-fs-api`)
+  enforces this by banning all filesystem-read and filesystem-write
+  primitives inside `lua/nvim-dapper/views/output/`.
+
 ## Reserved Future Hook
 
 A forthcoming Phase 1 stack/threads view will need user-driven thread
