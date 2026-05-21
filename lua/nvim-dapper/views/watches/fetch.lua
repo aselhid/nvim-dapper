@@ -332,6 +332,38 @@ function M.collapse_node(node)
   end
 end
 
+---Recursively expand `node` and all already-fetched descendants.
+---@param node table|nil
+function M.expand_all_children(node)
+  if node == nil then return end
+  local ref = node.variablesReference
+  if type(ref) ~= "number" or ref <= 0 then return end
+  state.expanded[ref] = true
+  local children = state.variables_by_ref[ref]
+  if children then
+    for _, child in ipairs(children) do
+      M.expand_all_children(child)
+    end
+  end
+  request_redraw()
+end
+
+---Recursively collapse `node` and all already-fetched descendants.
+---@param node table|nil
+function M.collapse_all_children(node)
+  if node == nil then return end
+  local ref = node.variablesReference
+  if type(ref) ~= "number" or ref <= 0 then return end
+  state.expanded[ref] = nil
+  local children = state.variables_by_ref[ref]
+  if children then
+    for _, child in ipairs(children) do
+      M.collapse_all_children(child)
+    end
+  end
+  request_redraw()
+end
+
 ---@param node { variablesReference: integer, total: integer|nil }|nil
 function M.load_more(node)
   if node == nil then return end

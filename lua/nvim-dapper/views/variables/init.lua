@@ -326,8 +326,8 @@ local function register_actions()
   actions._set_node_resolver(resolve_node_at_cursor)
   actions.action("expand",   function(_ctx, node) fetch.expand_node(node)   end)
   actions.action("collapse", function(_ctx, node) fetch.collapse_node(node) end)
-  actions.action("expand-all-children",   function(_ctx, _node) end)
-  actions.action("collapse-all-children", function(_ctx, _node) end)
+  actions.action("expand-all-children",   function(_ctx, node) fetch.expand_all_children(node)   end)
+  actions.action("collapse-all-children", function(_ctx, node) fetch.collapse_all_children(node) end)
   actions.action("jump-to-source", function(ctx, node)
     -- §11.2: extract source from the node. `node.source.path` + line/column
     -- are the canonical DAP fields; we tolerate the alternative shape where

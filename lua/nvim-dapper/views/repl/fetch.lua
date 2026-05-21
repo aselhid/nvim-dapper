@@ -319,6 +319,54 @@ function M.collapse_node(entry_id, variables_reference)
   end
 end
 
+local function expand_ref_recursive(entry, ref)
+  if type(ref) ~= "number" or ref <= 0 then return end
+  entry.expanded[ref] = true
+  local children = entry.variables_by_ref[ref]
+  if children then
+    for _, child in ipairs(children) do
+      expand_ref_recursive(entry, child.variablesReference)
+    end
+  end
+end
+
+local function collapse_ref_recursive(entry, ref)
+  if type(ref) ~= "number" or ref <= 0 then return end
+  entry.expanded[ref] = nil
+  local children = entry.variables_by_ref[ref]
+  if children then
+    for _, child in ipairs(children) do
+      collapse_ref_recursive(entry, child.variablesReference)
+    end
+  end
+end
+
+---Recursively expand `node` and all already-fetched descendants within its entry.
+---@param node { __entry_id: integer, variablesReference: integer }|nil
+function M.expand_all_children(node)
+  if node == nil then return end
+  local entry_id = node.__entry_id
+  local ref = node.variablesReference
+  if type(ref) ~= "number" or ref <= 0 or entry_id == nil then return end
+  local entry = state.entries_by_id[entry_id]
+  if entry == nil then return end
+  expand_ref_recursive(entry, ref)
+  request_redraw()
+end
+
+---Recursively collapse `node` and all already-fetched descendants within its entry.
+---@param node { __entry_id: integer, variablesReference: integer }|nil
+function M.collapse_all_children(node)
+  if node == nil then return end
+  local entry_id = node.__entry_id
+  local ref = node.variablesReference
+  if type(ref) ~= "number" or ref <= 0 or entry_id == nil then return end
+  local entry = state.entries_by_id[entry_id]
+  if entry == nil then return end
+  collapse_ref_recursive(entry, ref)
+  request_redraw()
+end
+
 ---Fetch the next page of children for a `load-more` row.
 ---@param entry_id integer
 ---@param variables_reference integer

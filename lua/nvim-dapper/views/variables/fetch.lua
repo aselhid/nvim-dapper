@@ -378,6 +378,39 @@ function M.collapse_node(node)
   end
 end
 
+---Recursively expand `node` and all already-fetched descendants. Unfetched
+---subtrees are not recursed into (they have no children in state yet).
+---@param node { variablesReference: integer }|nil
+function M.expand_all_children(node)
+  if node == nil then return end
+  local ref = node.variablesReference
+  if type(ref) ~= "number" or ref <= 0 then return end
+  state.expanded[ref] = true
+  local children = state.variables_by_ref[ref]
+  if children then
+    for _, child in ipairs(children) do
+      M.expand_all_children(child)
+    end
+  end
+  request_redraw()
+end
+
+---Recursively collapse `node` and all already-fetched descendants.
+---@param node { variablesReference: integer }|nil
+function M.collapse_all_children(node)
+  if node == nil then return end
+  local ref = node.variablesReference
+  if type(ref) ~= "number" or ref <= 0 then return end
+  state.expanded[ref] = false
+  local children = state.variables_by_ref[ref]
+  if children then
+    for _, child in ipairs(children) do
+      M.collapse_all_children(child)
+    end
+  end
+  request_redraw()
+end
+
 -- ─── Session-event handler ─────────────────────────────────────────────────
 
 ---@param event dapper.SessionEvent

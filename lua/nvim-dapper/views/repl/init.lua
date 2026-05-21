@@ -295,8 +295,8 @@ local function register_actions()
     fetch.collapse_node(entry_id, ref)
   end)
 
-  action("expand-all-children",   function(_ctx, _node) end)
-  action("collapse-all-children", function(_ctx, _node) end)
+  action("expand-all-children",   function(_ctx, node) fetch.expand_all_children(node)   end)
+  action("collapse-all-children", function(_ctx, node) fetch.collapse_all_children(node) end)
 
   action("jump-to-source", function(ctx, node)
     if node == nil then
