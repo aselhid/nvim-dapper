@@ -35,6 +35,9 @@
 ---@field previous_thread_id integer|nil
 ---@field reason string|nil
 ---@field text string|nil
+---@field source table|nil    -- OUTPUT event: DAP source object (path, name, …)
+---@field line integer|nil    -- OUTPUT event: 1-based source line
+---@field column integer|nil  -- OUTPUT event: 1-based source column
 ---@field data table|nil   -- escape hatch; MUST NOT be read outside lua/nvim-dapper/session/
 
 ---@class dapper.SessionEntry

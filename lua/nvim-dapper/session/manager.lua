@@ -1159,7 +1159,9 @@ local function install_listeners()
       session_id = sid,
       reason     = body.category,
       text       = body.output,
-      data       = body,
+      source     = body.source,
+      line       = body.line,
+      column     = body.column,
     }))
   end
 

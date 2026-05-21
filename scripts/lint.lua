@@ -1111,6 +1111,58 @@ local function rule_breakpoints_no_signs(tokens, in_breakpoints)
   return violations
 end
 
+-- output-view ownership rules (add-output-view spec §"CI enforcement of view
+-- ownership"). One rule:
+--
+-- `output-no-fs-api`: ALL filesystem read AND write primitives are banned from
+-- `lua/nvim-dapper/views/output/` — the output view persists no state to disk.
+local function is_output_view_module(path)
+  return path:find("/nvim%-dapper/views/output/") ~= nil
+      or path:match("/nvim%-dapper/views/output%.lua$") ~= nil
+end
+
+local function rule_output_no_fs_api(tokens, in_output)
+  if not in_output then return {} end
+  local violations = {}
+  local VIM_FN_FORBIDDEN = {
+    readfile = true, writefile = true, delete = true, system = true,
+  }
+  local VIM_UV_FORBIDDEN = {
+    fs_open = true, fs_write = true, fs_unlink = true, fs_rename = true,
+  }
+  local IO_FORBIDDEN = { open = true, read = true, write = true }
+
+  for i, t in ipairs(tokens) do
+    if t.kind == "id" and t.value == "vim" then
+      local p1 = tokens[i+1]; local id1 = tokens[i+2]
+      local p2 = tokens[i+3]; local id2 = tokens[i+4]
+      if p1 and p1.value == "." and id1 and p2 and p2.value == "." and id2 then
+        if id1.value == "fn" and VIM_FN_FORBIDDEN[id2.value] then
+          violations[#violations + 1] = {
+            line = t.line, rule = "output-no-fs-api",
+            msg  = "vim.fn." .. id2.value .. " is forbidden under views/output/ (no persistence)",
+          }
+        elseif (id1.value == "uv" or id1.value == "loop") and VIM_UV_FORBIDDEN[id2.value] then
+          violations[#violations + 1] = {
+            line = t.line, rule = "output-no-fs-api",
+            msg  = "vim.uv." .. id2.value .. " is forbidden under views/output/ (no persistence)",
+          }
+        end
+      end
+    end
+    if t.kind == "id" and t.value == "io" then
+      local p1 = tokens[i+1]; local id1 = tokens[i+2]
+      if p1 and p1.value == "." and id1 and IO_FORBIDDEN[id1.value] then
+        violations[#violations + 1] = {
+          line = t.line, rule = "output-no-fs-api",
+          msg  = "io." .. id1.value .. " is forbidden under views/output/ (no persistence)",
+        }
+      end
+    end
+  end
+  return violations
+end
+
 ---------------------------------------------------------------------------
 -- 5. Driver
 ---------------------------------------------------------------------------
@@ -1198,6 +1250,8 @@ local function lint_file(path)
   local in_repl = is_repl_view_module(path)
   for _, v in ipairs(rule_repl_no_parallel_hl(src, in_repl)) do all[#all + 1] = v end
   for _, v in ipairs(rule_repl_no_fs_api(tokens, in_repl)) do all[#all + 1] = v end
+  local in_output = is_output_view_module(path)
+  for _, v in ipairs(rule_output_no_fs_api(tokens, in_output)) do all[#all + 1] = v end
 
   table.sort(all, function(a, b) return a.line < b.line end)
   for _, v in ipairs(all) do
