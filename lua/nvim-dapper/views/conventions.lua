@@ -84,6 +84,46 @@ local M_data = {
     error_highlight_group = "DapperVariablesError",
   },
 
+  -- Single-in-flight DAP request queue contract (add-repl-view §view-conventions).
+  -- Each view that issues DAP requests enforces this: at most one request
+  -- in flight at a time, serialised across all DAP command kinds the view
+  -- issues (evaluate + variables from the same view do NOT run concurrently).
+  fetch_policy = {
+    max_in_flight            = 1,
+    cross_command_serialised = true,
+  },
+
+  -- Generation-counter staleness contract. Each view bumps a monotonic
+  -- counter on its own taxonomy of session events and captures the counter
+  -- at request issue time; the response handler drops the response if the
+  -- captured generation is strictly less than the current generation.
+  staleness = {
+    mechanism      = "generation-counter",
+    drop_when      = "captured_gen < current_gen",
+    taxonomy_owner = "view",
+  },
+
+  -- Terminate-time rendered-state retention convention. Views with across-
+  -- session rendered state (REPL transcript, output log) accept a boolean
+  -- `clear_on_terminate` option (default false = retain). Views that
+  -- re-render from current adapter state each pause (variables, stack,
+  -- breakpoints) MUST NOT expose this option.
+  clear_on_terminate = {
+    default    = false,
+    applies_to = "views with across-session rendered state",
+  },
+
+  -- TextChanged guard pattern for views with a user-editable region inside
+  -- an otherwise read-only buffer. Buffer is kept `modifiable = true`;
+  -- a TextChanged + TextChangedI autocmd compares non-editable lines against
+  -- authoritative internal state and re-renders via vim.schedule on divergence.
+  editable_region = {
+    mechanism       = "TextChanged-guard",
+    modifiable      = true,
+    recursion_guard = "reverting-flag",
+    schedule_via    = "vim.schedule",
+  },
+
   -- Highlight groups installed via `hi default link` at first require by
   -- `_install_highlights()` below. Listed here so consumers can read the
   -- canonical default-link table for documentation / introspection.

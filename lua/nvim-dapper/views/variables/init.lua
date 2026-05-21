@@ -418,7 +418,6 @@ function M._reset()
   -- mount re-installs the defaults from scratch. This matches the
   -- behaviour that variables-view used to provide locally via
   -- `highlights_installed = false`.
-  pcall(function() require("nvim-dapper.views.conventions")._reset() end)
   config = vim.deepcopy(CONFIG_DEFAULTS)
 end
 

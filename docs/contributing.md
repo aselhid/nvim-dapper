@@ -413,6 +413,25 @@ and the manager's internal `after.stackTrace` listener is the sole
 source of the per-thread known-frame set used by `focus_frame`
 validation — the view itself never pushes frame ids to the manager.
 
+The following identifiers are reserved by the REPL view
+(`add-repl-view`) and MUST NOT be reused by other modules:
+
+- Session-manager subscriber id: `"repl-view"`.
+- Extmark-pool concern name: `"repl-view"`.
+- Panel view id: `"repl"` / human name: `"REPL"`.
+- Filetype: `dapper-repl`.
+- Named actions published by the REPL view module: the six universal
+  conventions (`expand`, `collapse`, `expand-all-children`,
+  `collapse-all-children`, `jump-to-source`, `retry`), `load-more`
+  (paged child-fetch affordance for expanded evaluate results), and
+  four view-local actions: `submit`, `recall-previous`, `recall-next`,
+  `clear-transcript`.
+- **No on-disk state.** The REPL view writes no files under
+  `stdpath('data')/nvim-dapper/`. Both transcript and history are
+  in-process and ephemeral. The CI lint (`repl-no-fs-api`) enforces
+  this by banning all filesystem-read and filesystem-write primitives
+  unconditionally inside `lua/nvim-dapper/views/repl/`.
+
 ## Reserved Future Hook
 
 A forthcoming Phase 1 stack/threads view will need user-driven thread

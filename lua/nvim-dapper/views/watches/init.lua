@@ -425,8 +425,6 @@ end
 function M.setup(opts)
   validate_and_apply_opts(opts or {})
 
-  register_actions()
-
   if not list_loaded then
     local list = persist.read()
     fetch._set_watches(list)
@@ -434,6 +432,7 @@ function M.setup(opts)
   end
 
   if not registered then
+    register_actions()
     get_panel().register_view({
       id         = VIEW_ID,
       name       = VIEW_NAME,
@@ -483,7 +482,6 @@ function M._reset()
   source_win_candidate = nil
   list_loaded = false
   registered = false
-  pcall(function() require("nvim-dapper.views.conventions")._reset() end)
   config = vim.deepcopy(CONFIG_DEFAULTS)
 end
 

@@ -35,6 +35,7 @@ local reseed_source_breakpoints
 local reseed_function_breakpoints
 local reseed_exception_filters
 local dispatch_breakpoint
+local find_session_obj
 
 -- Forward declarations for add-stack-view §2 known-frame helpers. The
 -- thread_changed and session_terminated dispatch sites (defined above
@@ -488,7 +489,10 @@ local function fire_session_terminated(session_id)
   -- is `vim.NIL` if no session remains focused.
   reseed_source_breakpoints()
   reseed_function_breakpoints()
-  reseed_exception_filters()
+  -- Pass the new focused session explicitly so we read from the correct
+  -- session's capabilities, not from whatever dap.session() happens to return
+  -- (which may still be the just-terminated session in multi-session setups).
+  reseed_exception_filters(find_session_obj(focused_session_id))
   dispatch_breakpoint()
 
   -- Only fire focus_changed when focus actually moved to another live session.
@@ -722,16 +726,42 @@ reseed_function_breakpoints = function()
       end
     end
   end
+  vim.notify(
+    "[nvim-dapper.session] could not read function breakpoints: no known"
+    .. " accessor found on dap.breakpoints (tried "
+    .. table.concat(candidates, ", ") .. ")",
+    vim.log.levels.WARN
+  )
+end
+
+---Return the DAP session object for `session_id`, or nil.
+---Used to pass an explicit session to reseed_exception_filters so that it
+---reads capabilities from the correct session rather than dap.session() which
+---may return a stale object (e.g. the just-terminated session in multi-session).
+find_session_obj = function(session_id)
+  if session_id == nil then return nil end
+  for obj, id in pairs(session_obj_to_id) do
+    if id == session_id then return obj end
+  end
+  return nil
 end
 
 ---Re-seed `exception_filters` from `session.capabilities` and our tracked
 ---enabled-set.
-reseed_exception_filters = function()
+---@param explicit_session table|nil  when provided, read capabilities from this
+---  session object rather than calling dap.session(). Pass the new focused
+---  session at termination time to avoid reading a stale session object.
+reseed_exception_filters = function(explicit_session)
   exception_filters = {}
-  local fok, dap = pcall(require, "dap")
-  if not fok or not dap or type(dap.session) ~= "function" then return end
-  local sok, sess = pcall(dap.session)
-  if not sok or not sess or not sess.capabilities then return end
+  local sess = explicit_session
+  if sess == nil then
+    local fok, dap = pcall(require, "dap")
+    if not fok or not dap or type(dap.session) ~= "function" then return end
+    local sok, s = pcall(dap.session)
+    if not sok then return end
+    sess = s
+  end
+  if not sess or not sess.capabilities then return end
   local caps = sess.capabilities.exceptionBreakpointFilters
   if type(caps) ~= "table" then return end
   for _, f in ipairs(caps) do
@@ -769,6 +799,32 @@ local function project_set_breakpoints_response(path, request_args, response_bod
       verified      = server_bp.verified,
       message       = server_bp.message,
     }
+  end
+  -- Merge back disabled breakpoints. When toggle-disabled excludes a bp from
+  -- the request, it vanishes from request_args but still exists in
+  -- dap.breakpoints.get() with enabled=false. Without this merge,
+  -- show_disabled=true would lose them after the first toggle.
+  local by_buf = read_dap_breakpoints()
+  for bufnr, bps in pairs(by_buf) do
+    if bufnr_to_path(bufnr) == path then
+      for _, bp in ipairs(bps) do
+        if bp.enabled == false then
+          out[#out + 1] = {
+            id            = bp.id,
+            source_path   = path,
+            line          = bp.line,
+            column        = bp.column,
+            condition     = bp.condition,
+            hit_condition = bp.hitCondition or bp.hit_condition,
+            log_message   = bp.logMessage or bp.log_message,
+            enabled       = false,
+            verified      = bp.verified,
+            message       = bp.message,
+          }
+        end
+      end
+      break
+    end
   end
   if #out == 0 then
     bp_by_path[path] = nil

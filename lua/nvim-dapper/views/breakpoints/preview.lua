@@ -81,7 +81,8 @@ function M.request(path)
       on_complete(path)
       return
     end
-    local stat_mtime = stat.mtime and (stat.mtime.sec or stat.mtime) or 0
+    local mt = stat.mtime
+    local stat_mtime = mt and ((mt.sec or mt) * 1000000000 + (mt.nsec or 0)) or 0
     if stat_mtime == existing.mtime then return end  -- cache valid
     -- mtime changed → fall through and re-read
   end
@@ -110,7 +111,8 @@ function M.request(path)
       local size = stat.size or 0
       if size == 0 then
         u.fs_close(fd, function() end)
-        local mt = stat.mtime and (stat.mtime.sec or stat.mtime) or 0
+        local mt_t = stat.mtime
+        local mt = mt_t and ((mt_t.sec or mt_t) * 1000000000 + (mt_t.nsec or 0)) or 0
         vim.schedule(function() finalize({}, mt) end)
         return
       end
@@ -124,7 +126,8 @@ function M.request(path)
         for line in (data .. "\n"):gmatch("([^\n]*)\n") do
           lines[#lines + 1] = line
         end
-        local mt = stat.mtime and (stat.mtime.sec or stat.mtime) or 0
+        local mt_t = stat.mtime
+        local mt = mt_t and ((mt_t.sec or mt_t) * 1000000000 + (mt_t.nsec or 0)) or 0
         vim.schedule(function() finalize(lines, mt) end)
       end)
     end)
