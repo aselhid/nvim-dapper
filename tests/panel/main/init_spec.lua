@@ -372,6 +372,34 @@ describe("panel.main", function()
     assert.equals("Comment", inactive.link)
   end)
 
+  it("12.7.4 winbar embeds per-view click handlers with 1-based minwid", function()
+    panel.register_view(make_spec("a", "Alpha"))
+    panel.register_view(make_spec("b", "Beta"))
+    panel.register_view(make_spec("c", "Gamma"))
+    panel.open()
+    local wb = vim.wo[panel.get_win()].winbar
+    -- plain=true searches for literal substrings; %1@ is the raw winbar format token.
+    assert.is_truthy(wb:find("%1@", 1, true), "view 1 should have minwid 1")
+    assert.is_truthy(wb:find("%2@", 1, true), "view 2 should have minwid 2")
+    assert.is_truthy(wb:find("%3@", 1, true), "view 3 should have minwid 3")
+    assert.is_truthy(wb:find("_winbar_click", 1, true), "click handler name should appear")
+    assert.is_truthy(wb:find("%X", 1, true), "click regions should be closed with %X")
+  end)
+
+  it("12.7.5 _winbar_click switches to the view at the given 1-based index", function()
+    panel.register_view(make_spec("a", "Alpha"))
+    panel.register_view(make_spec("b", "Beta"))
+    panel.register_view(make_spec("c", "Gamma"))
+    panel.open()
+    assert.equal("a", panel.current_view())
+    panel._winbar_click(2, 1, "l", "")
+    assert.equal("b", panel.current_view())
+    panel._winbar_click(3, 1, "l", "")
+    assert.equal("c", panel.current_view())
+    panel._winbar_click(1, 1, "l", "")
+    assert.equal("a", panel.current_view())
+  end)
+
   -- ── 12.8 Session-event re-dispatch ─────────────────────────────────────
 
   it("12.8.1 mounted views receive events in registration order", function()

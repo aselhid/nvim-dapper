@@ -89,15 +89,21 @@ end
 
 -- ─── Winbar (tasks 8.1, 8.3) ─────────────────────────────────────────────────
 
+local CLICK_HANDLER = "v:lua.require'nvim-dapper.panel.main'._winbar_click"
+
 ---Compose the winbar string. Each segment opens its own highlight group
----explicitly (design.md D6 "Literal segment composition").
+---explicitly (design.md D6 "Literal segment composition") and wraps the
+---segment in a click region so mouse clicks switch to that view.
 ---@return string
 local function render_winbar()
   if #order == 0 then return "" end
   local parts = {}
-  for _, id in ipairs(order) do
+  for i, id in ipairs(order) do
     local group = (id == active_id) and HL_ACTIVE or HL_INACTIVE
-    parts[#parts + 1] = string.format("%%#%s# %s ", group, views[id].name)
+    parts[#parts + 1] = string.format(
+      "%%%d@%s@%%#%s# %s %%X",
+      i, CLICK_HANDLER, group, views[id].name
+    )
   end
   return table.concat(parts)
 end
@@ -372,6 +378,14 @@ function M.toggle()
   else
     M.open()
   end
+end
+
+---Winbar click handler. Called by Neovim when the user clicks a view segment.
+---`minwid` is the 1-based index into `order[]` encoded in the winbar string.
+---@param minwid integer
+function M._winbar_click(minwid, _clicks, _button, _mods)
+  local id = order[minwid]
+  if id then M.show_view(id) end
 end
 
 -- ─── Session-event handler (tasks 9.1–9.4) ──────────────────────────────────

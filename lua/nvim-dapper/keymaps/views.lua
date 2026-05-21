@@ -30,6 +30,8 @@ local universal = {
   ["collapse-all-children"] = "zM",
   ["retry"]                 = "r",
   ["load-more"]             = "]p",
+  ["cycle-view-next"]       = "L",
+  ["cycle-view-prev"]       = "H",
 }
 
 local function clone(t)
@@ -65,8 +67,10 @@ repl_defaults["recall-next"]      = { mode = "i", lhs = "<C-n>" }
 repl_defaults["clear-transcript"] = "<C-l>"
 
 local output_defaults = {
-  ["jump-to-source"] = { "<CR>", "o", "<2-LeftMouse>" },
-  ["clear-output"]   = "<C-l>",
+  ["jump-to-source"]  = { "<CR>", "o", "<2-LeftMouse>" },
+  ["clear-output"]    = "<C-l>",
+  ["cycle-view-next"] = "L",
+  ["cycle-view-prev"] = "H",
 }
 
 M.defaults = {

@@ -40,6 +40,16 @@ local function make_view_rhs(view_id, action_name)
       end
     end
   end
+  if action_name == "cycle-view-next" then
+    return function()
+      require("nvim-dapper.panel.main").cycle_view("next")
+    end
+  end
+  if action_name == "cycle-view-prev" then
+    return function()
+      require("nvim-dapper.panel.main").cycle_view("prev")
+    end
+  end
   return function()
     local v = require("nvim-dapper.views." .. view_id)
     local ctx = { win = vim.api.nvim_get_current_win() }

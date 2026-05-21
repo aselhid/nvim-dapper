@@ -33,6 +33,8 @@ expand / collapse).
 | `zM`           | `collapse-all-children` |
 | `r`            | `retry`                 |
 | `]p`           | `load-more`             |
+| `L`            | `cycle-view-next`       |
+| `H`            | `cycle-view-prev`       |
 
 ### Stack view (extras)
 

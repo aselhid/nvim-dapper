@@ -27,6 +27,16 @@ describe("nvim-dapper.keymaps.views", function()
       nil, "expected <leader>d violation")
   end)
 
+  it("2.3d cycle-view-next bound to L and cycle-view-prev bound to H in every view", function()
+    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "repl", "output" }) do
+      local tbl = views_defaults.defaults[id]
+      assert.equals("L", tbl["cycle-view-next"],
+        id .. ": cycle-view-next should default to L")
+      assert.equals("H", tbl["cycle-view-prev"],
+        id .. ": cycle-view-prev should default to H")
+    end
+  end)
+
   it("2.3b raises if a default uses a function key", function()
     views_defaults.defaults.variables["explode"] = "<F5>"
     assert.has_error(function() views_defaults._assert_namespace_safe() end)

@@ -114,6 +114,12 @@ The keymap defaults exposed at `require("nvim-dapper.keymaps").defaults.<view_id
   - `zM` → `collapse-all-children`
   - `r` → `retry`
   - `]p` → `load-more` (paging)
+  - `L` → `cycle-view-next` — cycle to the next registered view
+    (wraps from last to first). Dispatches to `panel.cycle_view("next")`
+    directly; does NOT route through the view's own `dispatch()`.
+  - `H` → `cycle-view-prev` — cycle to the previous registered view
+    (wraps from first to last). Dispatches to `panel.cycle_view("prev")`
+    directly.
 - **stack view additionally**:
   - `<CR>` → dispatches `jump-to-frame` FIRST; if not on a frame
     row, falls through to `jump-to-source`
@@ -157,6 +163,14 @@ reserved for the opt-in global layer.
   BEFORE `jump-to-source`
 - **AND** the user's focused frame in the session manager becomes
   the targeted frame
+
+#### Scenario: L cycles to the next view; H cycles to the previous view
+- **GIVEN** three views `a`, `b`, `c` are registered and `a` is active
+- **WHEN** the user presses `L` in normal mode in any view's buffer
+- **THEN** `panel.cycle_view("next")` is invoked and view `b` becomes
+  active
+- **AND** pressing `L` again switches to `c`, and again wraps back to `a`
+- **AND** pressing `H` from `a` wraps to `c` (last registered view)
 
 #### Scenario: Defaults reserve the AI namespace
 - **GIVEN** the resolved default keymap table for any view

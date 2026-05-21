@@ -332,12 +332,20 @@ via `DapperPanelInactiveView`. The panel MUST set `hi default link`
 defaults for both groups on `setup`. Switching the active view MUST
 update the winbar synchronously before `on_focus` returns.
 
+Each view name segment MUST be wrapped in a mouse-click region using
+Neovim's `%N@funcname@text%X` statusline syntax, where `N` is the
+1-based index of the view in registration order, and `funcname`
+resolves to `panel._winbar_click` via `v:lua.require`. Clicking a
+segment SHALL call `panel.show_view` for the corresponding view.
+`panel._winbar_click(minwid, clicks, button, mods)` is the handler
+entry point; it looks up `order[minwid]` and delegates to `show_view`.
+
 Each view name segment MUST open its own highlight group explicitly
 (no segment may rely on a previous segment's group still being in
-effect). The composition is:
-`%#DapperPanelInactiveView# A %#DapperPanelActiveView# B %#DapperPanelInactiveView# C `
-— one space of padding around each name, every segment prefixed with
-its own `%#<group>#` directive. A trailing `%*` reset is optional.
+effect). The composition per segment is:
+`%N@v:lua.require'nvim-dapper.panel.main'._winbar_click@%#<group># <name> %X`
+— one space of padding around each name, the highlight group opened
+inside the click region, and `%X` closing the click region.
 
 #### Scenario: Winbar reflects the active view
 - **WHEN** views `variables`, `stack`, `breakpoints` are registered and
@@ -347,6 +355,21 @@ its own `%#<group>#` directive. A trailing `%*` reset is optional.
 - **AND** `stack` is rendered with `DapperPanelActiveView`
 - **AND** `variables` and `breakpoints` are rendered with
   `DapperPanelInactiveView`
+
+#### Scenario: Winbar embeds 1-based click handlers per view
+- **WHEN** three views are registered and the panel is open
+- **THEN** the winbar string contains `%1@` for the first registered
+  view, `%2@` for the second, and `%3@` for the third
+- **AND** every click region is closed with `%X`
+- **AND** `_winbar_click` appears in the handler expression
+
+#### Scenario: Clicking a view name switches to that view
+- **WHEN** the panel is open with views `a`, `b`, `c` registered and
+  `a` is active
+- **AND** `panel._winbar_click(2, 1, "l", "")` is called (simulating
+  a mouse click on the second segment)
+- **THEN** view `b` becomes active
+- **AND** the winbar updates to reflect `b` as the active view
 
 #### Scenario: Winbar updates on switch
 - **WHEN** the active view changes from `variables` to `stack`

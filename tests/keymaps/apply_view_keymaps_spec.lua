@@ -147,6 +147,36 @@ describe("nvim-dapper.keymaps apply_view_keymaps", function()
     assert.is_true(has_cr, "expected insert-mode <CR> mapping for REPL submit")
   end)
 
+  it("L triggers panel.cycle_view next; H triggers panel.cycle_view prev", function()
+    local _ = fresh_view("variables")
+    local buf = new_scratch_buf()
+
+    local panel = require("nvim-dapper.panel.main")
+    local cycles = {}
+    local orig_cycle = panel.cycle_view
+    panel.cycle_view = function(dir) cycles[#cycles + 1] = dir end  -- luacheck: ignore
+
+    keymaps.apply_view_keymaps(buf, "variables")
+
+    local function find_rhs(lhs)
+      for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+        if m.lhs == lhs and m.callback then return m.callback end
+      end
+    end
+
+    local rhs_l = find_rhs("L")
+    local rhs_h = find_rhs("H")
+    assert.is_function(rhs_l, "L should be installed")
+    assert.is_function(rhs_h, "H should be installed")
+
+    rhs_l()
+    assert.equal("next", cycles[1])
+    rhs_h()
+    assert.equal("prev", cycles[2])
+
+    panel.cycle_view = orig_cycle  -- luacheck: ignore
+  end)
+
   it("stack <CR> wrapper falls through to jump-to-source on sentinel", function()
     local view = fresh_view("stack")
     local buf  = new_scratch_buf()
