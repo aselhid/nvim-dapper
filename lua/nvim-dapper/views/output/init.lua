@@ -218,7 +218,10 @@ end
 function M._on_session_event(event)
   local kind = event.kind
 
-  if kind == events_mod.OUTPUT then
+  if kind == events_mod.SESSION_STARTED then
+    fetch.clear()
+
+  elseif kind == events_mod.OUTPUT then
     local category = event.reason or "console"
     if not config.show_categories[category] then return end
     local text   = event.text or ""

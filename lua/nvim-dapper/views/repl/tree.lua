@@ -24,6 +24,16 @@ local EMPTY_HL        = conventions.empty_states.highlight_group
 local DISABLED_RUNNING    = GLYPH .. "(session running)"
 local DISABLED_NO_SESSION = GLYPH .. "(no active session)"
 
+---Return true if `line` exactly matches one of the disabled-state placeholder
+---prompt lines emitted by render(). Used by init.lua to avoid treating the
+---placeholder as user-typed input when re-reading the buffer across a
+---state transition (e.g. "no-session" → "active" after a new session starts).
+---@param line string
+---@return boolean
+function M.is_placeholder_line(line)
+  return line == DISABLED_RUNNING or line == DISABLED_NO_SESSION
+end
+
 -- ─── Type-aware highlight ────────────────────────────────────────────────────
 
 local function value_hl(v)

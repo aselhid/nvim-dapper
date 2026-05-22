@@ -237,6 +237,38 @@ enforce this — the prompt must remain editable.
 - **THEN** the buffer's prompt line becomes `> 1+1`
 - **AND** no revert is triggered
 
+### Requirement: Prompt-prefix protection
+
+The `TextChanged` / `TextChangedI` guard MUST also protect the
+`> ` prefix on the prompt line (the last buffer line). If the
+user deletes into or through the prefix (e.g. backspace before
+any input removes the trailing space, leaving `>` followed by
+typed text), the guard MUST restore the `> ` prefix on the next
+scheduler tick, preserving whatever text the user typed after
+the (partial) prefix. Any leading `>` or space characters at
+the front of the damaged line are stripped before the prefix is
+re-prepended so that the recovered text is clean.
+
+The cursor MUST be repositioned to the end of the restored line
+for every window that displays the buffer.
+
+#### Scenario: Backspace before any input cannot delete the prompt glyph
+- **WHEN** the user presses backspace at the start of the
+  editable portion of the prompt (e.g. the cursor is at column
+  2, immediately after `>`), removing the trailing space
+- **AND** then types `a+b`
+- **THEN** on the next scheduler tick the prompt line is
+  restored to `> a+b`
+- **AND** the submitted text read by `prompt.read` is `"a+b"`,
+  not `">a+b"`
+
+#### Scenario: Deleting the entire prefix is recovered
+- **WHEN** the user deletes the entire `> ` prefix from the
+  prompt line (leaving only whatever was typed after it, or an
+  empty line)
+- **THEN** on the next scheduler tick the prompt line is
+  restored with `> ` prepended and the cursor placed at the end
+
 #### Scenario: User opening a new line inside the transcript is reverted
 - **WHEN** the user invokes `o` on a transcript line above
   the prompt
@@ -377,9 +409,11 @@ in this order:
    `manager.current_frame()`, `manager.current_session()`,
    and a freshly-allocated per-entry id — into local
    variables.
-3. Bump the generation counter. (After this step every
-   in-flight prior response is considered stale per the
-   "Stale-response rejection" requirement.)
+3. Enqueue the `evaluate` request (do NOT bump the generation
+   counter here). The generation is only bumped by session
+   events (`session_started`, `session_terminated`, `stopped`,
+   `continued`) and `clear-transcript`. Bumping on submit
+   would drop pending tasks from rapid successive submissions.
 4. In a SINGLE `nvim_buf_set_lines` call, append the echoed
    expression line (`> <expr>`, styled in
    `DapperVariablesName` for the expression and
@@ -502,6 +536,10 @@ The view SHALL implement the conventions module's
 per-view bump-event taxonomy is: the counter MUST be incremented
 whenever a `session_started`, `session_terminated`, `stopped`, or
 `continued` event arrives, AND whenever `clear-transcript` fires.
+Individual `submit` calls MUST NOT bump the generation — doing so
+would silently drop queued responses from rapid successive
+submissions (each submit would invalidate the previous one's
+in-flight request).
 
 Every DAP request the view issues MUST capture the current
 generation at issue time AND a per-entry identity token. Its

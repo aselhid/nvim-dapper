@@ -261,24 +261,93 @@ describe("repl-view end-to-end & §3.4 enforcement", function()
       "no repl* files should exist on disk after full session lifecycle")
   end)
 
+  -- 14.9: prompt placeholder must not persist into the next session.
+  -- Regression for "(no active session)" sticking around after a new session
+  -- starts. Root cause: when state transitions from "no-session" back to
+  -- "active", render() reads the buffer's last line to preserve user typing,
+  -- but the buffer still holds the placeholder line "> (no active session)" —
+  -- which prompt_mod.read returns as the new prompt content. The buffer
+  -- then stays at "> (no active session)" even though state is "active".
+  it("14.9 prompt placeholder cleared on session_terminated → session_started", function()
+    panel = fresh()
+    H.start_session("s1"); H.init_session("s1"); H.stop_at("s1", 1, 7)
+    view = require("nvim-dapper.views.repl")
+    view.setup({})
+    dap_stub.install({ active = true })
+    panel.open("repl")
+    local fetch = require("nvim-dapper.views.repl.fetch")
+    inject_fetch(fetch, panel)
+
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+
+    -- Step 1: session terminates → prompt shows the disabled placeholder.
+    fetch.on_session_event({ kind = "session_terminated", session_id = "s1" })
+    vim.wait(20, function() return false end)
+
+    local n     = vim.api.nvim_buf_line_count(buf)
+    local last  = vim.api.nvim_buf_get_lines(buf, n - 1, n, false)[1] or ""
+    assert.equals("> (no active session)", last,
+      "after session_terminated the prompt line should show the no-session placeholder")
+
+    -- Step 2: new session starts. State transitions to "active".
+    fetch.on_session_event({ kind = "session_started", session_id = "s2" })
+    vim.wait(20, function() return false end)
+
+    n    = vim.api.nvim_buf_line_count(buf)
+    last = vim.api.nvim_buf_get_lines(buf, n - 1, n, false)[1] or ""
+    assert.equals("> ", last,
+      "after session_started the prompt line must reset to empty — the previous"
+      .. " placeholder text must not be preserved as user input")
+  end)
+
+  -- 14.10: same regression but for the "running" → "active" transition.
+  it("14.10 prompt placeholder cleared on continued → stopped", function()
+    panel = fresh()
+    H.start_session("s1"); H.init_session("s1"); H.stop_at("s1", 1, 7)
+    view = require("nvim-dapper.views.repl")
+    view.setup({})
+    dap_stub.install({ active = true })
+    panel.open("repl")
+    local fetch = require("nvim-dapper.views.repl.fetch")
+    inject_fetch(fetch, panel)
+
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+
+    -- continued → prompt becomes "(session running)".
+    fetch.on_session_event({ kind = "continued" })
+    vim.wait(20, function() return false end)
+
+    local n    = vim.api.nvim_buf_line_count(buf)
+    local last = vim.api.nvim_buf_get_lines(buf, n - 1, n, false)[1] or ""
+    assert.equals("> (session running)", last)
+
+    -- stopped → prompt must reset to empty, NOT preserve "(session running)".
+    fetch.on_session_event({ kind = "stopped" })
+    vim.wait(20, function() return false end)
+
+    n    = vim.api.nvim_buf_line_count(buf)
+    last = vim.api.nvim_buf_get_lines(buf, n - 1, n, false)[1] or ""
+    assert.equals("> ", last,
+      "after stopped the prompt line must reset to empty — the previous"
+      .. " (session running) placeholder must not be preserved as user input")
+  end)
+
   -- 14.8: CI lint smoke — lint rejects synthetic patch adding writefile / fs_open
   it("14.8 lint smoke: rule_repl_no_fs_api rejects vim.fn.writefile and vim.uv.fs_open", function()
     local lint = require("scripts.lint")
-    local rule = lint._test_hooks.rule_repl_no_fs_api
-    assert.is_function(rule, "_test_hooks.rule_repl_no_fs_api should be exposed")
+    local rule     = lint._test_hooks.rule_repl_no_fs_api
+    local tokenize = lint._test_hooks.tokenize
+    assert.is_function(rule,     "_test_hooks.rule_repl_no_fs_api should be exposed")
+    assert.is_function(tokenize, "_test_hooks.tokenize should be exposed")
 
     -- Test writefile.
     local src_w = "local ok = vim.fn.writefile({'x'}, '/tmp/x.txt')"
-    local tokens_w = {}
-    for tok in src_w:gmatch("%S+") do tokens_w[#tokens_w + 1] = tok end
-    local violations_w = rule(tokens_w, true)
+    local violations_w = rule(tokenize(src_w), true)
     assert.is_true(#violations_w >= 1, "should flag vim.fn.writefile in repl module")
 
     -- Test fs_open.
     local src_f = "local fd = vim.uv.fs_open('/tmp/x', 'r', 0)"
-    local tokens_f = {}
-    for tok in src_f:gmatch("%S+") do tokens_f[#tokens_f + 1] = tok end
-    local violations_f = rule(tokens_f, true)
+    local violations_f = rule(tokenize(src_f), true)
     assert.is_true(#violations_f >= 1, "should flag vim.uv.fs_open in repl module")
   end)
 end)

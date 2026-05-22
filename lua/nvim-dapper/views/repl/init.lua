@@ -139,10 +139,20 @@ end
 -- ─── Buffer helpers ─────────────────────────────────────────────────────────
 
 local function current_prompt_text(buf)
-  if buf and api.nvim_buf_is_valid(buf) then
-    return prompt_mod.read(buf)
+  if not (buf and api.nvim_buf_is_valid(buf)) then
+    return fetch.snapshot().prompt_text or ""
   end
-  return fetch.snapshot().prompt_text or ""
+  -- If the buffer's last line is a disabled-state placeholder (e.g.
+  -- "> (no active session)" / "> (session running)") it is NOT user input —
+  -- it was written by a previous render while prompt_state was disabled.
+  -- Treat it as empty so a transition back to "active" does not re-embed
+  -- the placeholder text as the new prompt's content.
+  local count = api.nvim_buf_line_count(buf)
+  local last  = api.nvim_buf_get_lines(buf, count - 1, count, false)[1] or ""
+  if tree.is_placeholder_line(last) then
+    return fetch.snapshot().prompt_text or ""
+  end
+  return prompt_mod.read(buf)
 end
 
 local function do_rerender(buf)
@@ -249,9 +259,15 @@ local function on_focus(buf, ctx)
 end
 
 local function on_blur(_buf, _ctx)
-  -- Preserve the prompt text in state so it survives focus/blur.
+  -- Preserve the prompt text in state so it survives focus/blur — but never
+  -- capture a disabled-state placeholder line as the user's draft, otherwise
+  -- a later transition back to "active" would re-emit it as the new prompt.
   if current_buf and api.nvim_buf_is_valid(current_buf) then
-    fetch.set_prompt_text(prompt_mod.read(current_buf))
+    local count = api.nvim_buf_line_count(current_buf)
+    local last  = api.nvim_buf_get_lines(current_buf, count - 1, count, false)[1] or ""
+    if not tree.is_placeholder_line(last) then
+      fetch.set_prompt_text(prompt_mod.read(current_buf))
+    end
   end
 end
 

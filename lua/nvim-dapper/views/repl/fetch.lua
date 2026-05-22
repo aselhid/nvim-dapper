@@ -240,7 +240,7 @@ function M.submit(expr)
   local frame_id    = session_ref and session_ref.current_frame()
   local session_id  = sess
   local entry_id    = alloc_entry_id()
-  local gen         = M.bump_generation()
+  local gen         = generation
 
   local entry = {
     id              = entry_id,
@@ -478,12 +478,23 @@ function M.on_session_event(event)
     request_redraw()
 
   elseif kind == "session_terminated" then
-    M.bump_generation()
-    state.prompt_state = "no-session"
-    local clear = config_ref and config_ref.clear_on_terminate
-    if clear then
-      state.entries      = {}
-      state.entries_by_id = {}
+    -- Guard against the 50 ms termination-dedup race: session_started for the
+    -- new session can fire before session_terminated for the old one. Skip the
+    -- state reset only when the event carries an explicit session_id AND a
+    -- *different* session is now focused (meaning a new session took over).
+    local terminated_id = event.session_id
+    local focused_id    = session_ref and session_ref.current_session()
+    local replaced = terminated_id ~= nil
+                  and focused_id ~= nil
+                  and terminated_id ~= focused_id
+    if not replaced then
+      M.bump_generation()
+      state.prompt_state = "no-session"
+      local clear = config_ref and config_ref.clear_on_terminate
+      if clear then
+        state.entries      = {}
+        state.entries_by_id = {}
+      end
     end
     request_redraw()
   end

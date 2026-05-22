@@ -90,6 +90,28 @@ function M.install_guard(buf, augroup, get_transcript_lines, do_rerender)
           do_rerender(buf)
           reverting = false
         end)
+        return
+      end
+      -- Guard the prompt prefix: restore "> " if the user deleted into it.
+      local pline = api.nvim_buf_get_lines(buf, count - 1, count, false)[1] or ""
+      if pline:sub(1, #GLYPH) ~= GLYPH then
+        reverting = true
+        vim.schedule(function()
+          if api.nvim_buf_is_valid(buf) then
+            local n   = api.nvim_buf_line_count(buf)
+            local cur = api.nvim_buf_get_lines(buf, n - 1, n, false)[1] or ""
+            -- Strip any partial glyph chars left at the front, recover user text.
+            local user_text = cur:gsub("^[>%s]*", "")
+            local restored  = GLYPH .. user_text
+            api.nvim_buf_set_lines(buf, n - 1, n, false, { restored })
+            for _, win in ipairs(api.nvim_list_wins()) do
+              if api.nvim_win_get_buf(win) == buf then
+                pcall(api.nvim_win_set_cursor, win, { n, #restored })
+              end
+            end
+          end
+          reverting = false
+        end)
       end
     end,
   })
