@@ -17,11 +17,21 @@ end
 
 -- Write a temp file so :edit has somewhere to land.
 local function tmpfile()
-  local p = vim.fn.tempname()
+  local p = vim.fn.tempname() .. ".lua"
   local fh = io.open(p, "w")
   fh:write("line one\nline two\nline three\n")
   fh:close()
   return p
+end
+
+local function scratch_console_window()
+  vim.cmd("new")
+  local win = vim.api.nvim_get_current_win()
+  local buf = vim.api.nvim_get_current_buf()
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].filetype = "dapper-console"
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "[con] ready" })
+  return win, buf
 end
 
 describe("variables-view jump-to-source (§11)", function()
@@ -106,6 +116,36 @@ describe("variables-view jump-to-source (§11)", function()
     assert.equals(fallback_win, cur)
     assert.equals(vim.fn.resolve(target),
                   vim.fn.resolve(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(cur))))
+  end)
+
+  it("11.8 skips a console window during fallback target selection", function()
+    local target = source_path
+    local panel_win = panel.get_win()
+
+    vim.api.nvim_set_current_win(source_win)
+    local console_win, console_buf = scratch_console_window()
+    local fallback_path = tmpfile()
+    vim.cmd("vsplit " .. vim.fn.fnameescape(fallback_path))
+    local fallback_win = vim.api.nvim_get_current_win()
+
+    vim.api.nvim_set_current_win(source_win)
+    vim.api.nvim_set_current_win(panel_win)
+    vim.api.nvim_win_close(source_win, true)
+
+    local orig_list_wins = vim.api.nvim_tabpage_list_wins
+    vim.api.nvim_tabpage_list_wins = function(_)
+      return { panel_win, console_win, fallback_win }
+    end
+    view.dispatch("jump-to-source", { win = panel_win }, {
+      source = { path = target }, line = 2, column = 1,
+    })
+    vim.api.nvim_tabpage_list_wins = orig_list_wins
+
+    assert.equals(fallback_win, vim.api.nvim_get_current_win())
+    assert.equals(console_buf, vim.api.nvim_win_get_buf(console_win))
+    assert.equals("dapper-console", vim.bo[console_buf].filetype)
+    assert.equals(vim.fn.resolve(target),
+                  vim.fn.resolve(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(fallback_win))))
   end)
 
   it("11.7 no source location → vim.notify at info, focus unchanged", function()

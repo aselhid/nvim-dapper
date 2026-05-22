@@ -28,6 +28,7 @@ local api = vim.api
 
 local actions     = require("nvim-dapper.views.breakpoints.actions")
 local conventions = require("nvim-dapper.views.conventions")  -- installs highlight defaults transitively
+local navigation  = require("nvim-dapper.views.source_navigation")
 local preview     = require("nvim-dapper.views.breakpoints.preview")
 local tree        = require("nvim-dapper.views.breakpoints.tree")
 
@@ -338,11 +339,7 @@ end
 local function on_focus(buf, ctx)
   local panel_win = ctx.win
   local prev_win = vim.fn.win_getid(vim.fn.winnr("#"))
-  if prev_win ~= 0
-     and prev_win ~= panel_win
-     and api.nvim_win_is_valid(prev_win)
-     and api.nvim_win_get_tabpage(prev_win) == api.nvim_win_get_tabpage(panel_win)
-  then
+  if prev_win ~= 0 and navigation.is_eligible_source_window(prev_win, panel_win) then
     source_win_candidate = prev_win
   end
 
@@ -365,21 +362,6 @@ local function on_blur(_buf, _ctx)
 end
 
 -- ─── §10 Jump-to-source ─────────────────────────────────────────────────────
-
-local function resolve_target_window(panel_win)
-  local target = source_win_candidate
-  if not target
-     or not api.nvim_win_is_valid(target)
-     or target == panel_win
-     or api.nvim_win_get_tabpage(target) ~= api.nvim_win_get_tabpage(panel_win)
-  then
-    target = nil
-    for _, w in ipairs(api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(panel_win))) do
-      if w ~= panel_win then target = w; break end
-    end
-  end
-  return target
-end
 
 -- ─── Action helpers ─────────────────────────────────────────────────────────
 
@@ -681,14 +663,8 @@ local function register_actions()
       return
     end
     local panel_win = (ctx and ctx.win) or 0
-    local target = resolve_target_window(panel_win)
-    if target == nil then
-      vim.notify("[nvim-dapper.views.breakpoints] jump-to-source: no candidate source window", vim.log.levels.INFO)
-      return
-    end
-    api.nvim_set_current_win(target)
-    vim.cmd("keepalt edit " .. vim.fn.fnameescape(src))
-    pcall(api.nvim_win_set_cursor, target, { line, 0 })
+    local target = navigation.resolve_target_window(panel_win, source_win_candidate)
+    navigation.open_source(target, panel_win, src, line, 1)
   end)
 
   actions.action("retry", function(ctx, _node)

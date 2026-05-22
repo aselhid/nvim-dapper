@@ -20,6 +20,24 @@ local function write_watches(path, list)
   f:close()
 end
 
+local function tmp_source()
+  local p = vim.fn.tempname() .. ".js"
+  local f = assert(io.open(p, "w"))
+  f:write("line one\nline two\nline three\n")
+  f:close()
+  return p
+end
+
+local function scratch_console_window()
+  vim.cmd("new")
+  local win = vim.api.nvim_get_current_win()
+  local buf = vim.api.nvim_get_current_buf()
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].filetype = "dapper-console"
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "[con] ready" })
+  return win, buf
+end
+
 describe("watches-view jump-to-source", function()
   local panel, view, persist_path
   local saved_notify
@@ -115,5 +133,52 @@ describe("watches-view jump-to-source", function()
     -- Cursor on line 2.
     local cursor = vim.api.nvim_win_get_cursor(0)
     assert.equals(2, cursor[1])
+  end)
+
+  it("11.6 child-row fallback skips a console window", function()
+    panel = fresh()
+    persist_path = tmp_path()
+    write_watches(persist_path, { "obj" })
+
+    local src_path = tmp_source()
+    vim.cmd("edit " .. vim.fn.fnameescape(src_path))
+    local src_win = vim.api.nvim_get_current_win()
+
+    H.start_session("s1"); H.init_session("s1")
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.watches")
+    view._set_persist_path(persist_path)
+    view.setup({})
+    panel.open("watches")
+
+    vim.api.nvim_set_current_win(src_win)
+    local console_win, console_buf = scratch_console_window()
+    local fallback_path = tmp_source()
+    vim.cmd("vsplit " .. vim.fn.fnameescape(fallback_path))
+    local fallback_win = vim.api.nvim_get_current_win()
+
+    local panel_win = panel.get_win()
+    vim.api.nvim_set_current_win(src_win)
+    vim.api.nvim_set_current_win(panel_win)
+    vim.api.nvim_win_close(src_win, true)
+
+    local orig_list_wins = vim.api.nvim_tabpage_list_wins
+    vim.api.nvim_tabpage_list_wins = function(_)
+      return { panel_win, console_win, fallback_win }
+    end
+    view.dispatch("jump-to-source", { win = panel_win }, {
+      name = "field",
+      variablesReference = 0,
+      source = { path = src_path },
+      line = 2,
+      column = 1,
+    })
+    vim.api.nvim_tabpage_list_wins = orig_list_wins
+
+    assert.equals(fallback_win, vim.api.nvim_get_current_win())
+    assert.equals(console_buf, vim.api.nvim_win_get_buf(console_win))
+    assert.equals("dapper-console", vim.bo[console_buf].filetype)
+    assert.equals(vim.fn.resolve(src_path),
+                  vim.fn.resolve(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(fallback_win))))
   end)
 end)

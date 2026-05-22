@@ -16,8 +16,26 @@ local function fresh()
   return panel
 end
 
+local function tmp_source()
+  local p = vim.fn.tempname() .. ".ts"
+  local f = assert(io.open(p, "w"))
+  f:write("line one\nline two\nline three\n")
+  f:close()
+  return p
+end
+
+local function scratch_console_window()
+  vim.cmd("new")
+  local win = vim.api.nvim_get_current_win()
+  local buf = vim.api.nvim_get_current_buf()
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].filetype = "dapper-console"
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "[con] ready" })
+  return win, buf
+end
+
 describe("breakpoints-view jump-to-source", function()
-  local panel, view, tmpfile
+  local panel, view, tmpfile, source_win
 
   after_each(function()
     pcall(function() if view then view._reset() end end)
@@ -43,5 +61,45 @@ describe("breakpoints-view jump-to-source", function()
     view.dispatch("jump-to-source", { row = { kind = "ex-filter", filter = { filter_id = "x" } } })
     vim.notify = orig_notify
     assert.is_true(#notified >= 2)
+  end)
+
+  it("10.7 skips a console window during fallback target selection", function()
+    panel = fresh()
+    dap_stub.install({ active = false })
+
+    tmpfile = tmp_source()
+    vim.cmd("edit " .. vim.fn.fnameescape(tmpfile))
+    source_win = vim.api.nvim_get_current_win()
+
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+
+    vim.api.nvim_set_current_win(source_win)
+    local console_win, console_buf = scratch_console_window()
+    local fallback_path = tmp_source()
+    vim.cmd("vsplit " .. vim.fn.fnameescape(fallback_path))
+    local fallback_win = vim.api.nvim_get_current_win()
+
+    local panel_win = panel.get_win()
+    vim.api.nvim_set_current_win(source_win)
+    vim.api.nvim_set_current_win(panel_win)
+    vim.api.nvim_win_close(source_win, true)
+
+    local orig_list_wins = vim.api.nvim_tabpage_list_wins
+    vim.api.nvim_tabpage_list_wins = function(_)
+      return { panel_win, console_win, fallback_win }
+    end
+    view.dispatch("jump-to-source", {
+      win = panel_win,
+      row = { kind = "source-bp", bp = { source_path = tmpfile, line = 2 } },
+    })
+    vim.api.nvim_tabpage_list_wins = orig_list_wins
+
+    assert.equals(fallback_win, vim.api.nvim_get_current_win())
+    assert.equals(console_buf, vim.api.nvim_win_get_buf(console_win))
+    assert.equals("dapper-console", vim.bo[console_buf].filetype)
+    assert.equals(vim.fn.resolve(tmpfile),
+                  vim.fn.resolve(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(fallback_win))))
   end)
 end)
