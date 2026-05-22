@@ -14,9 +14,14 @@
 --- The defaults follow Neovim list-view idiom: `<CR>` / `o` for go-to,
 --- `l`/`h` for expand/collapse, `zR`/`zM` for descend-all, `r` for retry,
 --- `]p` for load-more paging, per-view letter keys for view-specific
---- actions. REPL submit / recall keys are insert-mode bindings expressed
+--- actions. The console view's `submit` is an insert-mode `<CR>` expressed
 --- via the `{ mode, lhs }` record grammar; everything else defaults to
---- normal mode.
+--- normal mode. The console view's `clear-console`, `recall-previous`,
+--- and `recall-next` actions, and the stack view's `<C-]>` secondary
+--- binding for `jump-to-frame`, ship without a default key so nvim-dapper
+--- does not shadow Neovim's built-in Ctrl-key shortcuts on panel buffers;
+--- users restore the prior bindings (or pick their own) through
+--- `setup({ keymaps = ... })`.
 
 local M = {}
 
@@ -48,7 +53,7 @@ local variables_defaults = clone(universal)
 -- `jump-to-source` default omits `<CR>`.
 local stack_defaults = clone(universal)
 stack_defaults["jump-to-source"] = { "o", "<2-LeftMouse>" }
-stack_defaults["jump-to-frame"]  = { "<CR>", "<C-]>" }
+stack_defaults["jump-to-frame"]  = "<CR>"
 
 local breakpoints_defaults = clone(universal)
 breakpoints_defaults["toggle-enabled"] = "t"
@@ -61,10 +66,7 @@ watches_defaults["remove-watch"]           = "dd"
 watches_defaults["edit-watch-expression"]  = "e"
 
 local console_defaults = clone(universal)
-console_defaults["submit"]          = { mode = "i", lhs = "<CR>" }
-console_defaults["recall-previous"] = { mode = "i", lhs = "<C-p>" }
-console_defaults["recall-next"]     = { mode = "i", lhs = "<C-n>" }
-console_defaults["clear-console"]   = "<C-l>"
+console_defaults["submit"] = { mode = "i", lhs = "<CR>" }
 
 M.defaults = {
   variables   = variables_defaults,

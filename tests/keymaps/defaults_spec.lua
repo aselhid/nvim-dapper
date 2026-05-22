@@ -65,7 +65,9 @@ describe("nvim-dapper.keymaps.views", function()
 
     -- Hard-coded allowlist: actions intentionally not bound by default.
     local not_bound = {
-      -- (None today; the universal/expanded set covers every Phase-1 action.)
+      { "console", "clear-console" },
+      { "console", "recall-previous" },
+      { "console", "recall-next" },
     }
 
     -- Build a {view, action} -> true set from the allowlist.
@@ -97,6 +99,22 @@ describe("nvim-dapper.keymaps.views", function()
             "view %q registers action %q but it is not in the defaults and not on the not-bound allowlist",
             id, action
           ))
+        end
+      end
+    end
+  end)
+
+  it("2.3e defaults never bind a Control-key combination", function()
+    local merge = require("nvim-dapper.keymaps.merge")
+    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "console" }) do
+      local resolved = merge.resolve(views_defaults.defaults[id], {})
+      for action, records in pairs(resolved) do
+        if records ~= nil then
+          for _, rec in ipairs(records) do
+            assert.is_nil(rec.lhs:match("^<[Cc]%-.+>$"),
+              string.format("view %q action %q default lhs %q must not be a Ctrl-key",
+                id, action, rec.lhs))
+          end
         end
       end
     end

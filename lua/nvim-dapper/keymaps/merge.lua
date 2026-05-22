@@ -129,7 +129,9 @@ end
 function M.resolve(defaults, overrides)
   overrides = overrides or {}
   local out = {}
+  local seen = {}
   for action, default_value in pairs(defaults) do
+    seen[action] = true
     local ov = overrides[action]
     if ov == nil or ov == true then
       -- Keep default. The default is itself in the value grammar.
@@ -138,6 +140,18 @@ function M.resolve(defaults, overrides)
       out[action] = nil
     else
       out[action] = M.normalise_value(deepcopy(ov), "n")
+    end
+  end
+  -- Actions present only in overrides (no default) still bind. Validation
+  -- of override keys is the caller's responsibility (apply_view_keymaps
+  -- builds its valid-action set from defaults ∪ view.list_actions()).
+  for action, ov in pairs(overrides) do
+    if not seen[action] then
+      if ov == false or ov == true or ov == nil then
+        out[action] = nil
+      else
+        out[action] = M.normalise_value(deepcopy(ov), "n")
+      end
     end
   end
   return out

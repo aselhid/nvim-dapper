@@ -58,6 +58,22 @@ require("nvim-dapper").setup({
       { "console"   }, -- initial right-pane view
     },
   },
+
+  -- Uncomment to opt back into the Ctrl-key defaults that nvim-dapper used
+  -- to ship for the console view's clear / history-recall actions and the
+  -- stack view's secondary jump-to-frame binding. These defaults were dropped
+  -- because they shadowed Neovim's built-in shortcuts (`<C-l>` redraw /
+  -- window-navigation, `<C-p>` / `<C-n>` keyword completion, `<C-]>` tag jump).
+  -- keymaps = {
+  --   console = {
+  --     ["clear-console"]   = "<C-l>",
+  --     ["recall-previous"] = { mode = "i", lhs = "<C-p>" },
+  --     ["recall-next"]     = { mode = "i", lhs = "<C-n>" },
+  --   },
+  --   stack = {
+  --     ["jump-to-frame"] = { "<CR>", "<C-]>" },
+  --   },
+  -- },
 })
 
 -- ── Keymaps ──────────────────────────────────────────────────────────────────

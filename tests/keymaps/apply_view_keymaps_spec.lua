@@ -213,6 +213,44 @@ describe("nvim-dapper.keymaps apply_view_keymaps", function()
     assert.is_truthy(tostring(err):find("clear%-console"))
   end)
 
+  it("3.X dropped Ctrl-bindings can be restored via overrides", function()
+    -- Console view: restore <C-l> clear-console (normal mode) and the
+    -- insert-mode recall bindings.
+    local _   = fresh_view("console")
+    local buf = new_scratch_buf()
+    keymaps.apply_view_keymaps(buf, "console", {
+      ["clear-console"]   = "<C-l>",
+      ["recall-previous"] = { mode = "i", lhs = "<C-p>" },
+      ["recall-next"]     = { mode = "i", lhs = "<C-n>" },
+    })
+    local function has_lhs(maps, lhs)
+      for _, m in ipairs(maps) do
+        if m.lhs == lhs then return true end
+      end
+      return false
+    end
+    local n_maps = vim.api.nvim_buf_get_keymap(buf, "n")
+    local i_maps = vim.api.nvim_buf_get_keymap(buf, "i")
+    assert.is_true(has_lhs(n_maps, "<C-L>") or has_lhs(n_maps, "<C-l>"),
+      "expected <C-l> normal-mode mapping after override")
+    assert.is_true(has_lhs(i_maps, "<C-P>") or has_lhs(i_maps, "<C-p>"),
+      "expected <C-p> insert-mode mapping after override")
+    assert.is_true(has_lhs(i_maps, "<C-N>") or has_lhs(i_maps, "<C-n>"),
+      "expected <C-n> insert-mode mapping after override")
+
+    -- Stack view: restore the { <CR>, <C-]> } pair for jump-to-frame.
+    local _2   = fresh_view("stack")
+    local sbuf = new_scratch_buf()
+    keymaps.apply_view_keymaps(sbuf, "stack", {
+      ["jump-to-frame"] = { "<CR>", "<C-]>" },
+    })
+    local s_maps = vim.api.nvim_buf_get_keymap(sbuf, "n")
+    assert.is_true(has_lhs(s_maps, "<CR>"),
+      "expected <CR> mapping on stack after override")
+    assert.is_true(has_lhs(s_maps, "<C-]>"),
+      "expected <C-]> mapping on stack after override")
+  end)
+
   it("stack <CR> wrapper falls through to jump-to-source on sentinel", function()
     local view = fresh_view("stack")
     local buf  = new_scratch_buf()

@@ -22,7 +22,7 @@ These bindings are installed on the view's scratch buffer at mount time.
 They follow Neovim list-view idiom (`<CR>` / `o` to go-to, `l` / `h` to
 expand / collapse).
 
-### Variables, Watches, Breakpoints, Stack, REPL, Output (universal)
+### Variables, Watches, Breakpoints, Stack, Console (universal)
 
 | Key            | Action                  |
 |----------------|-------------------------|
@@ -41,7 +41,11 @@ expand / collapse).
 | Key      | Action          | Notes                                                       |
 |----------|-----------------|-------------------------------------------------------------|
 | `<CR>`   | `jump-to-frame` | Falls through to `jump-to-source` when not on a frame row. |
-| `<C-]>`  | `jump-to-frame` | Single-purpose alternative.                                |
+
+> The previous `<C-]>` secondary binding was removed because it shadowed
+> Neovim's built-in tag jump. Restore it via
+> `setup({ keymaps = { stack = { ["jump-to-frame"] = { "<CR>", "<C-]>" } } } })`
+> if you want it back.
 
 ### Breakpoints view (extras)
 
@@ -59,20 +63,33 @@ expand / collapse).
 | `dd` | `remove-watch`          |
 | `e`  | `edit-watch-expression` |
 
-### REPL view (extras)
+### Console view (extras)
 
-| Key                | Mode | Action            |
-|--------------------|------|--------------------|
-| `<CR>`             | i    | `submit`           |
-| `<C-p>`            | i    | `recall-previous`  |
-| `<C-n>`            | i    | `recall-next`      |
-| `<C-l>`            | n    | `clear-transcript` |
+| Key    | Mode | Action   |
+|--------|------|----------|
+| `<CR>` | i    | `submit` |
 
-### Output view (extras)
+The console view registers three more actions that ship **without a
+default key** because every plausible Ctrl-binding shadows a built-in
+Neovim shortcut:
 
-| Key     | Action         |
-|---------|----------------|
-| `<C-l>` | `clear-output` |
+- `clear-console` — previously `<C-l>` (collided with redraw / window navigation).
+- `recall-previous` (insert mode) — previously `<C-p>` (collided with keyword completion).
+- `recall-next` (insert mode) — previously `<C-n>` (collided with keyword completion).
+
+Restore the prior bindings (or pick your own) with:
+
+```lua
+require("nvim-dapper").setup({
+  keymaps = {
+    console = {
+      ["clear-console"]   = "<C-l>",
+      ["recall-previous"] = { mode = "i", lhs = "<C-p>" },
+      ["recall-next"]     = { mode = "i", lhs = "<C-n>" },
+    },
+  },
+})
+```
 
 > The view-local defaults never bind anything in the `<leader>d…`
 > namespace (reserved for the AI feature surface) or any function key
