@@ -457,6 +457,7 @@ function M.setup(opts)
     get_panel().register_view({
       id         = VIEW_ID,
       name       = VIEW_NAME,
+      pane       = "right",
       render     = render,
       on_mount   = on_mount,
       on_unmount = on_unmount,

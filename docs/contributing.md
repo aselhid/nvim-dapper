@@ -121,14 +121,23 @@ boundary rules. They are CI-enforced by `scripts/lint.lua`.
 
 ### 1. Register through the panel; never own windows or buffers
 
-A view exists by calling `panel.register_view(spec)`. The panel owns the
-single Neovim window and the per-view scratch buffer; views must not
+A view exists by calling `panel.register_view(spec)`. The panel owns
+the pane window(s) and the per-view scratch buffer; views must not
 call `vim.api.nvim_open_win`, `vim.api.nvim_create_buf`,
 `vim.api.nvim_win_set_buf`, `:split`, or `:vsplit` from any file under
 `lua/nvim-dapper/**/*.lua` outside `lua/nvim-dapper/panel/`. The
 `window-ownership` lint enforces this and may be opted out per file with
 a top-of-file `-- @allow-window-api` magic comment when a view legitimately
 needs an auxiliary popover buffer.
+
+The spec passed to `register_view` accepts an optional `pane` field
+with value `"left"` or `"right"`. Under the default `layout = "single"`
+this is recorded but ignored. Under `layout = "split"` it is
+**required**: omitting it raises at registration with a message
+naming the offending view id. Invalid pane values raise at any
+layout. The convention for built-in views is: structural state
+(stack, variables, watches, breakpoints) → `pane = "left"`; the
+interaction loop (console) → `pane = "right"`.
 
 **Why:** every view that hand-rolled its own window would re-invent
 placement, focus, and switching logic — and the multi-pane future would

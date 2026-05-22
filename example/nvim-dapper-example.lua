@@ -47,9 +47,16 @@ dap.configurations.javascript = {
 
 require("nvim-dapper").setup({
   panel = {
-    -- Panel opens on the right, 50 cols wide.
-    position = "right",
-    width    = 50,
+    -- Bottom shelf, 15 rows tall, split into two 50/50 panes:
+    --   left  → stack / variables / watches / breakpoints (switchable)
+    --   right → console (REPL + Output)
+    placement = "bottom",
+    height    = 15,
+    layout    = "split",
+    panes     = {
+      { "variables" }, -- initial left-pane view
+      { "console"   }, -- initial right-pane view
+    },
   },
 })
 
