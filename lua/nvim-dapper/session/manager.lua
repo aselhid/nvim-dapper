@@ -917,6 +917,20 @@ local function apply_event_breakpoint(body)
       break
     end
   end
+  if not found and bp.line ~= nil then
+    -- Fallback: some adapters assign a different id in event_breakpoint than
+    -- in the setBreakpoints response. Match by line to avoid appending a
+    -- duplicate row for the same logical breakpoint.
+    for i, e in ipairs(list) do
+      if e.line == bp.line then
+        list[i].id       = bp.id or e.id
+        list[i].verified = bp.verified
+        list[i].message  = bp.message
+        found = true
+        break
+      end
+    end
+  end
   if not found then
     list[#list + 1] = {
       id          = bp.id,
