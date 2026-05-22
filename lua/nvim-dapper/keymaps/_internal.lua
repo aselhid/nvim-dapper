@@ -29,6 +29,7 @@ function M.install_one(record)
     silent  = true,
     nowait  = true,
     noremap = true,
+    expr    = record.expr == true,
   }
   if record.buf ~= nil then
     opts.buffer = record.buf

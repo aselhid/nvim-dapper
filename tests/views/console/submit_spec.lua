@@ -62,6 +62,35 @@ describe("console-view submit / history / clear", function()
     assert.is_nil(entries[1].error)
   end)
 
+  it("submit reads expression-only prompt text and clears only the active expression", function()
+    panel = fresh()
+    H.start_session("s1"); H.init_session("s1"); H.stop_at("s1", 1, 42)
+    view = require("nvim-dapper.views.console")
+    view.setup({})
+    dap_stub.install({ active = true })
+    panel.open("console")
+    local fetch = require("nvim-dapper.views.console.fetch")
+    inject(fetch, panel)
+
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+    local prompt = require("nvim-dapper.views.console.prompt")
+    prompt.set(buf, "  x.y  ")
+    view.dispatch("submit", { win = panel.get_win() })
+    vim.wait(50, function() return dap_stub.count("evaluate") >= 1 end)
+
+    local calls = dap_stub.calls()
+    local found
+    for _, c in ipairs(calls) do if c.command == "evaluate" then found = c; break end end
+    assert.is_not_nil(found)
+    assert.equals("x.y", found.args.expression)
+    assert.equals("x.y", fetch._history()[1])
+
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    assert.equals("> x.y", lines[#lines - 2])
+    assert.equals("", lines[#lines])
+    assert.equals("", prompt.read(buf))
+  end)
+
   it("2.13 submit pre-checks: no session and running both no-op with notify", function()
     panel = fresh()
     view = require("nvim-dapper.views.console")

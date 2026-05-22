@@ -53,7 +53,7 @@ local function make_view_rhs(view_id, action_name)
   return function()
     local v = require("nvim-dapper.views." .. view_id)
     local ctx = { win = vim.api.nvim_get_current_win() }
-    v.dispatch(action_name, ctx)
+    return v.dispatch(action_name, ctx)
   end
 end
 
@@ -122,6 +122,7 @@ function M.apply_view_keymaps(buf, view_id, overrides)
           rhs  = make_view_rhs(view_id, action),
           desc = string.format("nvim-dapper.%s: %s", view_id, action),
           buf  = buf,
+          expr = (view_id == "console" and action == "prompt-backspace"),
         }
       end
     end

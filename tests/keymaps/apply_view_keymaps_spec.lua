@@ -135,16 +135,22 @@ describe("nvim-dapper.keymaps apply_view_keymaps", function()
     assert.is_true(seen.gd)
   end)
 
-  it("Console submit installs as insert-mode binding by default", function()
+  it("Console submit and prompt backspace install as insert-mode bindings by default", function()
     local _   = fresh_view("console")
     local buf = new_scratch_buf()
     keymaps.apply_view_keymaps(buf, "console")
     local insert_maps = vim.api.nvim_buf_get_keymap(buf, "i")
     local has_cr = false
+    local has_bs = false
     for _, m in ipairs(insert_maps) do
       if m.lhs == "<CR>" then has_cr = true end
+      if m.lhs == "<BS>" then
+        has_bs = true
+        assert.equals(1, m.expr)
+      end
     end
     assert.is_true(has_cr, "expected insert-mode <CR> mapping for Console submit")
+    assert.is_true(has_bs, "expected insert-mode <BS> mapping for Console prompt backspace")
   end)
 
   it("L triggers panel.cycle_view next; H triggers panel.cycle_view prev", function()

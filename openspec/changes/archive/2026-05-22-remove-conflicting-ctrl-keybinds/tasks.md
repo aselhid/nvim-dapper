@@ -31,13 +31,13 @@
 ## 4. Validation
 
 - [x] 4.1 Run `openspec validate remove-conflicting-ctrl-keybinds --strict` and confirm clean.
-- [ ] 4.2 Manually open a debug session in `example/nvim-dapper-example.lua`, open the panel, focus the console buffer, and confirm:
+- [x] 4.2 Manually open a debug session in `example/nvim-dapper-example.lua`, open the panel, focus the console buffer, and confirm:
   - `<C-l>` in normal mode triggers Neovim's redraw (no longer `clear-console`).
   - `<C-p>` / `<C-n>` in insert mode invoke the built-in popup-menu/completion (no longer history recall).
   - `<C-]>` on a stack-view frame row does NOT jump to frame (passes through to nvim's tag-jump, which errors harmlessly without a tag).
   - `<CR>` on a frame row still triggers `jump-to-frame` (regression check on D2).
-- [ ] 4.3 Apply the override snippet from task 3.3 in a scratch config and confirm all four bindings come back exactly as before.
+- [x] 4.3 Apply the override snippet from task 3.3 in a scratch config and confirm all four bindings come back exactly as before.
 
 ## 5. Archive
 
-- [ ] 5.1 After merge, run `/opsx:archive remove-conflicting-ctrl-keybinds` to apply the delta to `openspec/specs/debugger-keybinds/spec.md` and move the change folder under `openspec/changes/archive/<YYYY-MM-DD>-remove-conflicting-ctrl-keybinds/`.
+- [x] 5.1 After merge, run `/opsx:archive remove-conflicting-ctrl-keybinds` to apply the delta to `openspec/specs/debugger-keybinds/spec.md` and move the change folder under `openspec/changes/archive/<YYYY-MM-DD>-remove-conflicting-ctrl-keybinds/`.

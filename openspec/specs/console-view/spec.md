@@ -1,5 +1,9 @@
-## ADDED Requirements
+# console-view Specification
 
+## Purpose
+Define the Console view's registration, rendering, prompt behavior,
+session integration, REPL submission, output handling, and action surface.
+## Requirements
 ### Requirement: Registration with the main panel
 
 The console view SHALL register itself with the main panel via
@@ -125,9 +129,14 @@ regions in this order:
    lines per the "Entry rendering" requirement. The first transcript
    line starts at line 1.
 2. The **prompt region**: exactly one line at the last line of the
-   buffer of the form `> ` followed by the user-editable text (empty
-   after each successful submit). The cursor is positioned at the end
-   of the prompt line on `on_focus`.
+   buffer. When active, the prompt line's buffer text is the
+   user-editable expression text only; the visible `> ` prompt glyph is
+   rendered as non-editable prompt decoration and MUST NOT be part of
+   the buffer text returned by `nvim_buf_get_lines`. When disabled, the
+   prompt region visibly presents `> (session running)` or
+   `> (no active session)` and is gated by `nomodifiable` per the
+   disabled-prompt requirement. The cursor is positioned at the end of
+   the active prompt line's expression text on `on_focus`.
 
 When the entry vector is empty, the transcript region renders the
 convention `no-session` empty-state message (when no session is active)
@@ -151,7 +160,7 @@ window per the main-panel "one window per view" contract.
 - **WHEN** the view is mounted for the first time with no active session
 - **THEN** the buffer's first line renders the convention `no-session`
   empty-state message
-- **AND** the buffer's last line is `> ` (the prompt region)
+- **AND** the buffer's last line visibly presents `> (no active session)`
 - **AND** no entries are present in the vector
 
 #### Scenario: Buffer options are set at first mount
@@ -174,17 +183,18 @@ window per the main-panel "one window per view" contract.
   2. `> 1+1` (echoed-expression line)
   3. `2` (value line)
   4. `oops` (with `[err] ` virtual-text prefix)
-  5. `> ` (the prompt region)
+  5. an empty active prompt line with visible `> ` prompt decoration
 
 ### Requirement: Disabled prompt blocks input via `nomodifiable`
 
-When the prompt region renders a disabled placeholder (`> (session
-running)` or `> (no active session)`), the view SHALL set the buffer's
-`modifiable` option to `false` at the end of the render. When the prompt
-region renders as active (`> ` glyph with editable text), the view
-SHALL set `modifiable` to `true`. Toggling MUST happen as part of the
-same render call that swaps the prompt line, so the on-screen state and
-the `modifiable` flag never disagree.
+The view SHALL set the buffer's `modifiable` option to `false` when the
+prompt region renders a disabled placeholder (`> (session running)` or
+`> (no active session)`). When the prompt region renders as active, the
+view SHALL set `modifiable` to `true` and the prompt line's buffer text
+SHALL contain only the editable expression text, with the visible `> `
+prompt glyph rendered as non-editable decoration. Toggling MUST happen as
+part of the same render call that swaps the prompt line, so the on-screen
+state and the `modifiable` flag never disagree.
 
 The buffer-options invariant (`buftype = "nofile"`, `bufhidden = "hide"`,
 `swapfile = false`, `filetype = "dapper-console"`) is unchanged;
@@ -200,24 +210,26 @@ prompt-input gate, not a transcript-protection mechanism.
 - **WHEN** the view is mounted for the first time with no active session
 - **THEN** after the initial render, `nvim_buf_get_option(buf, "modifiable")`
   returns `false`
-- **AND** the buffer's last line is `> (no active session)`
+- **AND** the prompt region visibly presents `> (no active session)`
 
 #### Scenario: Continued flips the buffer to non-modifiable
 - **WHEN** the session manager dispatches `continued` for the focused thread
 - **AND** the view re-renders
-- **THEN** the prompt line is `> (session running)`
+- **THEN** the prompt region visibly presents `> (session running)`
 - **AND** `nvim_buf_get_option(buf, "modifiable")` returns `false`
 
 #### Scenario: Stopped flips the buffer back to modifiable
 - **WHEN** the session manager dispatches `stopped`
 - **AND** the view re-renders
-- **THEN** the prompt line is `> ` with the prior editable text (or empty)
+- **THEN** the active prompt region visibly presents `> ` with the prior
+  editable expression text (or empty expression text)
+- **AND** the prompt line's buffer text contains only the expression text
 - **AND** `nvim_buf_get_option(buf, "modifiable")` returns `true`
 
 #### Scenario: Session_terminated flips the buffer to non-modifiable
 - **WHEN** the session manager dispatches `session_terminated`
 - **AND** the view re-renders
-- **THEN** the prompt line is `> (no active session)`
+- **THEN** the prompt region visibly presents `> (no active session)`
 - **AND** `nvim_buf_get_option(buf, "modifiable")` returns `false`
 
 ### Requirement: Transcript-region protection
@@ -248,31 +260,72 @@ tick. Edits to the prompt line proceed normally. The view MUST NOT use
 
 ### Requirement: Prompt-prefix protection
 
-The `TextChanged` / `TextChangedI` guard MUST also protect the `> `
-prefix on the prompt line. If the user deletes into or through the
-prefix, the guard MUST restore the `> ` prefix on the next scheduler
-tick, preserving whatever text the user typed after the (partial)
-prefix. Any leading `>` or space characters at the front of the damaged
-line are stripped before the prefix is re-prepended. The cursor MUST be
-repositioned to the end of the restored line for every window that
-displays the buffer.
+The active prompt's `> ` prefix MUST be rendered as prompt decoration,
+not editable buffer text. The prompt line buffer text SHALL represent
+only user-owned expression input. The TextChanged / TextChangedI guard
+MUST continue to protect the transcript region, but active prompt edits
+MUST NOT require a repair pass merely to distinguish the prompt glyph
+from the submitted expression.
 
-#### Scenario: Backspace before any input cannot delete the prompt glyph
-- **WHEN** the user presses backspace at the start of the editable
-  portion of the prompt (removing the trailing space)
-- **AND** then types `a+b`
-- **THEN** on the next scheduler tick the prompt line is restored to `> a+b`
-- **AND** the submitted text read by `prompt.read` is `"a+b"`, not `">a+b"`
+The active prompt decoration MUST remain visually anchored to the left of
+the user-owned expression text as expression text is inserted at the start
+of the prompt line. The decoration MUST NOT drift to the right of inserted
+text.
 
-#### Scenario: Deleting the entire prefix is recovered
-- **WHEN** the user deletes the entire `> ` prefix from the prompt line
-- **THEN** on the next scheduler tick the prompt line is restored with
-  `> ` prepended and the cursor placed at the end
+Backspace at the start of the active prompt expression MUST be a no-op. It
+MUST NOT delete or join transcript-region text, and it MUST NOT produce an
+error notification. Backspace elsewhere in the active prompt expression
+continues to behave as normal text editing.
+
+If an edit path still damages the prompt/transcript boundary, the
+TextChanged guard MUST restore the transcript from authoritative state,
+restore an empty active prompt expression, and keep the cursor on the
+active prompt line.
+
+If legacy or external mutation writes a combined active prompt line that
+starts with `> ` into the buffer, `prompt.read` and the submit path MUST
+strip that leading glyph before treating the remaining text as the
+expression. This compatibility path MUST NOT reintroduce a literal `> `
+prefix for normal active prompt rendering.
+
+#### Scenario: Normal-mode insert starts in the expression region
+- **WHEN** the console prompt is active, contains no expression text, and
+  the user focuses the console from normal mode
+- **AND** the user presses `i` and types `test`
+- **THEN** the active prompt expression becomes `test`
+- **AND** the submitted text read by `prompt.read` is `"test"`, not
+  `"t est"` and not `"> t est"`
+- **AND** the visible `> ` prompt decoration remains to the left of `test`
+
+#### Scenario: Active prompt buffer text excludes the prompt glyph
+- **WHEN** the active prompt is rendered with expression text `a+b`
+- **THEN** `nvim_buf_get_lines` for the prompt line returns `a+b`
+- **AND** the visible prompt still includes the `> ` prompt decoration
+
+#### Scenario: Backspace at empty active prompt does not cross into transcript
+- **WHEN** the console prompt is active and contains no expression text
+- **AND** the cursor is at the start of the prompt expression
+- **AND** the user presses Backspace
+- **THEN** the active prompt expression remains empty
+- **AND** the transcript region remains unchanged
+- **AND** no error is shown
+
+#### Scenario: Prompt boundary damage restores an empty prompt
+- **WHEN** the active prompt line is accidentally joined with the transcript
+  line above it
+- **THEN** the transcript line is restored from authoritative state
+- **AND** the active prompt expression is empty
+- **AND** the cursor is on the active prompt line
+
+#### Scenario: Legacy combined prompt text is read compatibly
+- **WHEN** external code writes `> a+b` into the active prompt line
+- **THEN** the submitted text read by `prompt.read` is `"a+b"`
 
 #### Scenario: User running gg G d on entire buffer is recovered
 - **WHEN** the user deletes every line in the buffer
 - **THEN** the buffer is restored: every prior entry is re-rendered and
-  the prompt line is restored at the last line with empty text
+  the active prompt line is restored at the last line with empty
+  expression text and visible `> ` prompt decoration
 
 ### Requirement: Subscribes to a minimal event set including OUTPUT
 
@@ -405,9 +458,10 @@ override them:
 
 The `submit` named action SHALL, when invoked while a session is active
 and paused, issue exactly one `evaluate` request with `context = "repl"`,
-`expression = <prompt-line text trimmed of leading "> " glyph and
-trailing whitespace>`, and `frameId = manager.current_frame()` captured
-at issue time.
+`expression = <prompt-line expression text trimmed of surrounding
+whitespace>`, and `frameId = manager.current_frame()` captured at issue
+time. The visible active prompt glyph MUST NOT be included in the
+expression because it is prompt decoration, not buffer text.
 
 The action MUST determine its preconditions via the session manager's
 pull accessors in the following order: it MUST call
@@ -419,9 +473,9 @@ active and paused session does the issue path fire.
 
 Before issuing, the view MUST perform the following operations in this order:
 
-1. Trim the prompt-line text of its leading `> ` glyph and surrounding
-   whitespace; if the result is empty, `submit` is a no-op (no DAP
-   request, no entry vector change, no history push).
+1. Trim the prompt-line expression text of surrounding whitespace; if
+   the result is empty, `submit` is a no-op (no DAP request, no entry
+   vector change, no history push).
 2. Capture the request's context — current generation,
    `manager.current_frame()`, `manager.current_session()`, and a
    freshly-allocated `entry_id` — into local variables.
@@ -429,9 +483,10 @@ Before issuing, the view MUST perform the following operations in this order:
 4. In a SINGLE `nvim_buf_set_lines` call, append a new `repl_entry` to
    the vector in `loading` state and re-render so the echoed-expression
    line (`> <expr>`) and the per-entry loading placeholder appear above
-   the prompt, and the prompt-line text is cleared (the `> ` glyph
-   remains; the user's text is consumed). The buffer mutations MUST be
-   atomic — no intermediate state observable to a `TextChanged` handler.
+   the prompt, and the active prompt-line expression text is cleared
+   while the visible `> ` prompt decoration remains. The buffer
+   mutations MUST be atomic — no intermediate state observable to a
+   `TextChanged` handler.
 5. Push the submitted expression onto the in-process history ring buffer.
 6. Issue the `evaluate` request, carrying the context captured in step 2.
 
@@ -446,12 +501,13 @@ or `"session running"` respectively).
   `expression = "1+1"`, `context = "repl"`, and `frameId = 7`
 - **AND** the entry vector now contains a `repl_entry` whose echoed-line
   is `> 1+1` followed by a per-entry loading placeholder
-- **AND** the prompt line is `> ` (text cleared)
+- **AND** the active prompt line's buffer text is empty and visibly shows
+  the `> ` prompt decoration
 - **AND** the history ring buffer's most-recent entry is `"1+1"`
 
 #### Scenario: Submit with empty prompt is a no-op
-- **WHEN** the user invokes `submit` with the prompt text empty (or
-  all-whitespace)
+- **WHEN** the user invokes `submit` with the prompt expression text empty
+  (or all-whitespace)
 - **THEN** no DAP request is issued
 - **AND** the entry vector is unchanged
 - **AND** the history ring buffer is unchanged
@@ -988,3 +1044,4 @@ by `debugger-keybinds`).
 - **WHEN** a file under `lua/nvim-dapper/views/console/` calls
   `vim.fn.writefile(...)`
 - **THEN** the lint step fails identifying the file and the disallowed call
+

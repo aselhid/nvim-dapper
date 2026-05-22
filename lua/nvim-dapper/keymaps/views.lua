@@ -66,7 +66,8 @@ watches_defaults["remove-watch"]           = "dd"
 watches_defaults["edit-watch-expression"]  = "e"
 
 local console_defaults = clone(universal)
-console_defaults["submit"] = { mode = "i", lhs = "<CR>" }
+console_defaults["submit"]           = { mode = "i", lhs = "<CR>" }
+console_defaults["prompt-backspace"] = { mode = "i", lhs = "<BS>" }
 
 M.defaults = {
   variables   = variables_defaults,

@@ -164,11 +164,12 @@ local function current_prompt_text(buf)
   return prompt_mod.read(buf)
 end
 
-local function do_rerender(buf)
+local function do_rerender(buf, prompt_text)
   if not buf or not api.nvim_buf_is_valid(buf) then return end
   if namespace == nil then return end
   local state = fetch.snapshot()
-  local pt    = prompt_mod.read(buf)
+  local pt    = prompt_text
+  if pt == nil then pt = prompt_mod.read(buf) end
   local out   = tree.render(buf, namespace, state, pt)
   last_row_meta = out.row_meta or {}
 end
@@ -261,7 +262,7 @@ local function on_focus(buf, ctx)
   end
   if panel_win and api.nvim_win_is_valid(panel_win) and api.nvim_buf_is_valid(buf) then
     local count = api.nvim_buf_line_count(buf)
-    local line  = api.nvim_buf_get_lines(buf, count - 1, count, false)[1] or "> "
+    local line  = api.nvim_buf_get_lines(buf, count - 1, count, false)[1] or ""
     pcall(api.nvim_win_set_cursor, panel_win, { count, #line })
   end
 end
@@ -287,7 +288,7 @@ local function render(buf, ctx)
   if ctx and ctx.win and api.nvim_win_is_valid(ctx.win) then
     local count = api.nvim_buf_line_count(buf)
     if state.prompt_state == "active" then
-      local line = api.nvim_buf_get_lines(buf, count - 1, count, false)[1] or "> "
+      local line = api.nvim_buf_get_lines(buf, count - 1, count, false)[1] or ""
       pcall(api.nvim_win_set_cursor, ctx.win, { count, #line })
     end
   end
@@ -402,6 +403,25 @@ local function register_actions()
     vim.bo[buf].modifiable = true
     local out = tree.render(buf, namespace, fetch.snapshot(), "")
     last_row_meta = out.row_meta or {}
+  end)
+
+  action("prompt-backspace", function(ctx, _node)
+    local bs = api.nvim_replace_termcodes("<BS>", true, false, true)
+    local win = ctx and ctx.win or api.nvim_get_current_win()
+    local buf = current_buf
+    if not (buf and api.nvim_buf_is_valid(buf)) then return bs end
+    if not (win and api.nvim_win_is_valid(win)) then return bs end
+    if api.nvim_win_get_buf(win) ~= buf then return bs end
+
+    local state = fetch.snapshot()
+    if state.prompt_state ~= "active" then return bs end
+
+    local row, col = unpack(api.nvim_win_get_cursor(win))
+    local prompt_row = api.nvim_buf_line_count(buf)
+    if row == prompt_row and col == 0 then
+      return ""
+    end
+    return bs
   end)
 
   action("recall-previous", function(_ctx, _node)

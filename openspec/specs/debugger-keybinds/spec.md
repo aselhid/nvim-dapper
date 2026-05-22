@@ -1,5 +1,9 @@
-## ADDED Requirements
+# debugger-keybinds Specification
 
+## Purpose
+Define nvim-dapper keymap ownership, default view-local mappings,
+override behavior, and opt-in global debugger mappings.
+## Requirements
 ### Requirement: Single keymap module owns all installations
 
 The plugin SHALL expose exactly one module path,
@@ -123,7 +127,6 @@ The keymap defaults exposed at `require("nvim-dapper.keymaps").defaults.<view_id
 - **stack view additionally**:
   - `<CR>` → dispatches `jump-to-frame` FIRST; if not on a frame
     row, falls through to `jump-to-source`
-  - `<C-]>` → `jump-to-frame`
 - **breakpoints view additionally**:
   - `t` → `toggle-enabled`
   - `dd` → `remove`
@@ -134,9 +137,16 @@ The keymap defaults exposed at `require("nvim-dapper.keymaps").defaults.<view_id
   - `e` → `edit-watch-expression`
 - **console view additionally**:
   - `<CR>` (insert mode) → `submit`
-  - `<C-p>` (insert mode) → `recall-previous`
-  - `<C-n>` (insert mode) → `recall-next`
-  - `<C-l>` → `clear-console`
+
+The console view's `clear-console`, `recall-previous`, and
+`recall-next` actions, and the stack view's `<C-]>` secondary binding
+for `jump-to-frame`, MUST NOT be bound to any key by default — those
+actions remain registered and dispatchable, and users restore the
+prior bindings (or pick their own) through `setup({ keymaps = ... })`.
+More generally, the defaults table MUST NOT bind any Control-key
+combination (`<C-?>`) for any view's action, so that nvim-dapper does
+not silently shadow Neovim's built-in Ctrl-key shortcuts (window
+navigation, completion, tag jump, redraw) on panel buffers.
 
 The defaults table MUST NOT expose a `repl` or `output` view-id key
 (both view ids are released as part of the
@@ -175,9 +185,6 @@ reserved for the opt-in global layer.
 - **GIVEN** the console view is mounted with default config and a paused session
 - **WHEN** the user types `1+1` and presses `<CR>` in insert mode
 - **THEN** `views.console.dispatch("submit")` is invoked
-- **AND** pressing `<C-p>` in insert mode invokes `dispatch("recall-previous")`
-- **AND** pressing `<C-n>` in insert mode invokes `dispatch("recall-next")`
-- **AND** pressing `<C-l>` in normal mode invokes `dispatch("clear-console")`
 
 #### Scenario: L cycles to the next view; H cycles to the previous view
 - **GIVEN** three views `a`, `b`, `c` are registered and `a` is active
@@ -193,6 +200,28 @@ reserved for the opt-in global layer.
 - **THEN** no key begins with the substring `<leader>d` or with
   `<F` followed by a digit
 - **AND** the lint rule `keymap-namespace` enforces this constraint
+
+#### Scenario: Defaults do not bind any Control-key combination
+- **GIVEN** the resolved default keymap table for every view
+  (`variables`, `stack`, `breakpoints`, `watches`, `console`)
+- **WHEN** every default `lhs` is inspected
+- **THEN** no `lhs` (in any mode) matches the pattern `<C-…>`
+- **AND** in particular `<C-l>`, `<C-p>`, `<C-n>`, and `<C-]>` are
+  absent from every view's defaults so Neovim's built-in
+  redraw / window-navigation / completion / tag-jump bindings are not
+  shadowed by buffer-local nvim-dapper mappings
+
+#### Scenario: Dropped Ctrl-bindings can be restored via override config
+- **GIVEN** the console view and stack view register the
+  `clear-console`, `recall-previous`, `recall-next`, and
+  `jump-to-frame` actions
+- **WHEN** the user calls
+  `setup({ keymaps = { console = { ["clear-console"] = "<C-l>", ["recall-previous"] = { mode = "i", lhs = "<C-p>" }, ["recall-next"] = { mode = "i", lhs = "<C-n>" } }, stack = { ["jump-to-frame"] = { "<CR>", "<C-]>" } } } })`
+- **THEN** the buffer-local maps install successfully without raising
+- **AND** pressing each restored key invokes the action it names
+- **AND** the override grammar accepts these action names because the
+  installer's valid-action set is built from defaults ∪ the view's
+  `list_actions()`
 
 #### Scenario: Legacy view-id override raises
 - **WHEN** the user calls `setup({ keymaps = { repl = { ... } } })` or
@@ -514,3 +543,4 @@ maps live in the user's mapping namespace (high collision risk).
 - **THEN** every mounted view buffer carries the view-local default
   maps
 - **AND** the user's global keymap table is unchanged
+

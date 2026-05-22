@@ -57,12 +57,12 @@ describe("console-view rendering", function()
     local buf = vim.api.nvim_win_get_buf(panel.get_win())
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 
-    -- Expected: hello, > 1+1, 2, oops, > (prompt)
+    -- Expected transcript: hello, > 1+1, 2, oops; active prompt buffer text is expression-only.
     assert.equals("hello",         lines[1])
     assert.equals("> 1+1",         lines[2])
     assert.equals("2",             lines[3])
     assert.equals("oops",          lines[4])
-    assert.equals("> ",            lines[5])
+    assert.equals("",              lines[5])
   end)
 
   it("2.9 OUTPUT ingestion: show_categories gating + multi-line split", function()

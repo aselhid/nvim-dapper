@@ -6,8 +6,9 @@
 ---                       subtree, with child rows via the variables-view-style
 ---                       tree renderer.
 ---
---- The prompt is always the buffer's last line. Disabled placeholders are
---- emitted as plain buffer text so on-disk inspectability is preserved.
+--- The prompt is always the buffer's last line. Active prompts store only the
+--- expression text; disabled placeholders are emitted as plain buffer text so
+--- on-disk inspectability is preserved.
 ---
 --- No `DapperConsole*` / `DapperRepl*` highlight groups: type-aware spans use
 --- the shared `DapperVariables*` family, category pills use `DapperOutput*`.
@@ -279,6 +280,7 @@ function M.render(buf, ns, state, prompt_text)
   if not api.nvim_buf_is_valid(buf) then return { paging = {}, row_meta = {} } end
 
   local lines, marks, virt_prefix, row_meta, paging = build_projection(state)
+  local prompt_decorated = false
 
   -- Append the prompt line.
   local prompt_line
@@ -287,12 +289,17 @@ function M.render(buf, ns, state, prompt_text)
   elseif state.prompt_state == "no-session" then
     prompt_line = prompt_mod.disabled_no_session()
   else
-    prompt_line = GLYPH .. (prompt_text or "")
+    prompt_line = prompt_text or ""
+    prompt_decorated = true
   end
   lines[#lines + 1] = prompt_line
-  marks[#marks + 1] = {
-    { col = 0, end_col = #GLYPH, hl_group = "DapperVariablesMeta" },
-  }
+  if prompt_decorated then
+    marks[#marks + 1] = {}
+  else
+    marks[#marks + 1] = {
+      { col = 0, end_col = #GLYPH, hl_group = "DapperVariablesMeta" },
+    }
+  end
   row_meta[#lines] = { kind = "prompt", prompt_state = state.prompt_state }
 
   vim.bo[buf].modifiable = true
@@ -311,6 +318,14 @@ function M.render(buf, ns, state, prompt_text)
       virt_text     = { { pill.text, pill.hl } },
       virt_text_pos = "inline",
       priority      = 100,
+    })
+  end
+  if prompt_decorated then
+    api.nvim_buf_set_extmark(buf, ns.id, #lines - 1, 0, {
+      virt_text     = { { GLYPH, "DapperVariablesMeta" } },
+      virt_text_pos = "inline",
+      priority      = 100,
+      right_gravity = false,
     })
   end
 

@@ -1,4 +1,10 @@
-## ADDED Requirements
+# inline-values Specification
+
+## Purpose
+Define how inline value requests are scheduled, rendered, refreshed,
+and scoped to debugger session state.
+
+## Requirements
 
 ### Requirement: Module setup
 
