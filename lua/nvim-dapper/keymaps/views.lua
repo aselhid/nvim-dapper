@@ -60,27 +60,63 @@ watches_defaults["add-watch"]              = "a"
 watches_defaults["remove-watch"]           = "dd"
 watches_defaults["edit-watch-expression"]  = "e"
 
-local repl_defaults = clone(universal)
-repl_defaults["submit"]           = { mode = "i", lhs = "<CR>" }
-repl_defaults["recall-previous"]  = { mode = "i", lhs = "<C-p>" }
-repl_defaults["recall-next"]      = { mode = "i", lhs = "<C-n>" }
-repl_defaults["clear-transcript"] = "<C-l>"
-
-local output_defaults = {
-  ["jump-to-source"]  = { "<CR>", "o", "<2-LeftMouse>" },
-  ["clear-output"]    = "<C-l>",
-  ["cycle-view-next"] = "L",
-  ["cycle-view-prev"] = "H",
-}
+local console_defaults = clone(universal)
+console_defaults["submit"]          = { mode = "i", lhs = "<CR>" }
+console_defaults["recall-previous"] = { mode = "i", lhs = "<C-p>" }
+console_defaults["recall-next"]     = { mode = "i", lhs = "<C-n>" }
+console_defaults["clear-console"]   = "<C-l>"
 
 M.defaults = {
   variables   = variables_defaults,
   stack       = stack_defaults,
   breakpoints = breakpoints_defaults,
   watches     = watches_defaults,
-  repl        = repl_defaults,
-  output      = output_defaults,
+  console     = console_defaults,
 }
+
+-- ─── Legacy id/action migration errors ──────────────────────────────────
+--
+-- The output and repl views were merged into the console view. Users
+-- still passing `keymaps = { output = ..., repl = ..., clear-output = ...,
+-- clear-transcript = ... }` get a clear, actionable error rather than
+-- silent loss of bindings.
+
+local LEGACY_VIEW_IDS = {
+  output = "console",
+  repl   = "console",
+}
+
+local LEGACY_ACTIONS = {
+  ["clear-output"]    = "clear-console",
+  ["clear-transcript"] = "clear-console",
+}
+
+---Raise if `view_id` is a retired view id.
+---@param view_id string
+function M._reject_legacy_view_id(view_id)
+  local repl = LEGACY_VIEW_IDS[view_id]
+  if repl then
+    error(string.format(
+      "[nvim-dapper.keymaps] view id %q was retired in the output+repl→console merge; use %q instead",
+      view_id, repl
+    ), 3)
+  end
+end
+
+---Raise on the first override action key that names a retired action.
+---@param overrides table|nil
+function M._reject_legacy_action_names(overrides)
+  if type(overrides) ~= "table" then return end
+  for k in pairs(overrides) do
+    local repl = LEGACY_ACTIONS[k]
+    if repl then
+      error(string.format(
+        "[nvim-dapper.keymaps] action %q was retired in the output+repl→console merge; use %q instead",
+        k, repl
+      ), 3)
+    end
+  end
+end
 
 -- ─── Namespace-safety policy ────────────────────────────────────────────
 --

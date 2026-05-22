@@ -135,16 +135,16 @@ describe("nvim-dapper.keymaps apply_view_keymaps", function()
     assert.is_true(seen.gd)
   end)
 
-  it("REPL submit installs as insert-mode binding by default", function()
-    local _   = fresh_view("repl")
+  it("Console submit installs as insert-mode binding by default", function()
+    local _   = fresh_view("console")
     local buf = new_scratch_buf()
-    keymaps.apply_view_keymaps(buf, "repl")
+    keymaps.apply_view_keymaps(buf, "console")
     local insert_maps = vim.api.nvim_buf_get_keymap(buf, "i")
     local has_cr = false
     for _, m in ipairs(insert_maps) do
       if m.lhs == "<CR>" then has_cr = true end
     end
-    assert.is_true(has_cr, "expected insert-mode <CR> mapping for REPL submit")
+    assert.is_true(has_cr, "expected insert-mode <CR> mapping for Console submit")
   end)
 
   it("L triggers panel.cycle_view next; H triggers panel.cycle_view prev", function()
@@ -175,6 +175,42 @@ describe("nvim-dapper.keymaps apply_view_keymaps", function()
     assert.equal("prev", cycles[2])
 
     panel.cycle_view = orig_cycle  -- luacheck: ignore
+  end)
+
+  it("3.6 apply_view_keymaps raises for legacy view id 'repl' naming console", function()
+    local _ = fresh_view("console")
+    local buf = new_scratch_buf()
+    local ok, err = pcall(keymaps.apply_view_keymaps, buf, "repl")
+    assert.is_false(ok)
+    assert.is_truthy(tostring(err):find("repl"))
+    assert.is_truthy(tostring(err):find("console"))
+  end)
+
+  it("3.6 apply_view_keymaps raises for legacy view id 'output' naming console", function()
+    local _ = fresh_view("console")
+    local buf = new_scratch_buf()
+    local ok, err = pcall(keymaps.apply_view_keymaps, buf, "output")
+    assert.is_false(ok)
+    assert.is_truthy(tostring(err):find("output"))
+    assert.is_truthy(tostring(err):find("console"))
+  end)
+
+  it("3.7 apply_view_keymaps raises for legacy action 'clear-output' naming clear-console", function()
+    local _ = fresh_view("console")
+    local buf = new_scratch_buf()
+    local ok, err = pcall(keymaps.apply_view_keymaps, buf, "console", { ["clear-output"] = "<C-l>" })
+    assert.is_false(ok)
+    assert.is_truthy(tostring(err):find("clear%-output"))
+    assert.is_truthy(tostring(err):find("clear%-console"))
+  end)
+
+  it("3.7 apply_view_keymaps raises for legacy action 'clear-transcript' naming clear-console", function()
+    local _ = fresh_view("console")
+    local buf = new_scratch_buf()
+    local ok, err = pcall(keymaps.apply_view_keymaps, buf, "console", { ["clear-transcript"] = "<C-l>" })
+    assert.is_false(ok)
+    assert.is_truthy(tostring(err):find("clear%-transcript"))
+    assert.is_truthy(tostring(err):find("clear%-console"))
   end)
 
   it("stack <CR> wrapper falls through to jump-to-source on sentinel", function()

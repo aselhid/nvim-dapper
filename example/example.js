@@ -18,9 +18,11 @@ function greet(name) {
 }
 
 function main() {
-  const a = 10;
-  const b = 32;
-  const result = add(a, b); // <-- set breakpoint here (line 20)
+  const test = {
+    a:10,
+    b: 32
+  };
+  const result = add(test.a, test.b); // <-- set breakpoint here 
   const greeting = greet("nvim-dapper");
   console.log("Result:", result);
   console.log("Done");

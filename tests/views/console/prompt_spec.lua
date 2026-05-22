@@ -1,0 +1,91 @@
+-- Section 2 (tasks 2.7, 2.8, 2.11): transcript protection + prompt prefix + highlights.
+
+local H              = require("tests.session.mock_adapter")
+local dap_stub       = require("tests.helpers.dap_stub")
+local reload_console = require("tests.helpers.reload_console")
+
+local function fresh()
+  H.reset(); H.setup()
+  reload_console.reload()
+  local panel = require("nvim-dapper.panel.main")
+  panel.setup({})
+  pcall(require("nvim-dapper.extmark_pool")._reset)
+  return panel
+end
+
+describe("console-view prompt + transcript guard", function()
+  local panel, view
+
+  after_each(function()
+    pcall(function() if view  then view._reset()  end end)
+    pcall(function() if panel then panel._reset() end end)
+    pcall(dap_stub.uninstall)
+    pcall(H.teardown)
+  end)
+
+  it("2.11 highlight groups defined after setup", function()
+    panel = fresh()
+    view = require("nvim-dapper.views.console")
+    view.setup({})
+    assert.equals(1, vim.fn.hlexists("DapperOutputStdout"))
+    assert.equals(1, vim.fn.hlexists("DapperOutputStderr"))
+    assert.equals(1, vim.fn.hlexists("DapperOutputConsole"))
+    assert.equals(1, vim.fn.hlexists("DapperOutputTelemetry"))
+  end)
+
+  it("2.7 deleting a transcript line is reverted on next scheduler tick", function()
+    panel = fresh()
+    H.start_session("s1"); H.init_session("s1"); H.stop_at("s1", 1, 7)
+    view = require("nvim-dapper.views.console")
+    view.setup({})
+    dap_stub.install({ active = true })
+    panel.open("console")
+    local entries = require("nvim-dapper.views.console.entries")
+    entries.append_output("stdout", "line A", nil, nil, nil)
+    panel.request_redraw("console")
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+    local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    assert.equals("line A", before[1])
+
+    -- Simulate `dd` on transcript line: delete line 1.
+    vim.api.nvim_buf_set_lines(buf, 0, 1, false, {})
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf })
+    vim.wait(30, function() return false end)
+    local after = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    assert.equals("line A", after[1], "transcript line A should be restored")
+  end)
+
+  it("2.7 prompt-line edits are NOT reverted (active prompt)", function()
+    panel = fresh()
+    H.start_session("s1"); H.init_session("s1"); H.stop_at("s1", 1, 7)
+    view = require("nvim-dapper.views.console")
+    view.setup({})
+    dap_stub.install({ active = true })
+    panel.open("console")
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+    local count = vim.api.nvim_buf_line_count(buf)
+    -- Set prompt line to "> 1+1"
+    vim.api.nvim_buf_set_lines(buf, count - 1, count, false, { "> 1+1" })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf })
+    vim.wait(30, function() return false end)
+    local last = vim.api.nvim_buf_get_lines(buf, -2, -1, false)[1]
+    assert.equals("> 1+1", last)
+  end)
+
+  it("2.8 backspace through prompt prefix restores it with user text preserved", function()
+    panel = fresh()
+    H.start_session("s1"); H.init_session("s1"); H.stop_at("s1", 1, 7)
+    view = require("nvim-dapper.views.console")
+    view.setup({})
+    dap_stub.install({ active = true })
+    panel.open("console")
+    local buf = vim.api.nvim_win_get_buf(panel.get_win())
+    local count = vim.api.nvim_buf_line_count(buf)
+    -- Simulate damage: user backspaced to "a+b" (lost both glyph chars)
+    vim.api.nvim_buf_set_lines(buf, count - 1, count, false, { "a+b" })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf })
+    vim.wait(30, function() return false end)
+    local last = vim.api.nvim_buf_get_lines(buf, -2, -1, false)[1]
+    assert.equals("> a+b", last)
+  end)
+end)

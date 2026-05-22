@@ -11,8 +11,7 @@
 ---   breakpoints = { keymaps = ..., ... },
 ---   stack       = { keymaps = ..., ... },
 ---   watches     = { keymaps = ..., ... },
----   repl        = { keymaps = ..., ... },
----   output      = { keymaps = ..., ... },
+---   console     = { keymaps = ..., ... },
 ---   inline_values = { enabled = true, max_vars = 50, max_lines = 10000 },
 ---   keymaps     = {                                 -- new keymap layer
 ---     global = {
@@ -42,8 +41,7 @@ function M.setup(opts)
   require("nvim-dapper.views.breakpoints").setup(opts.breakpoints or {})
   require("nvim-dapper.views.stack").setup(opts.stack or {})
   require("nvim-dapper.views.watches").setup(opts.watches or {})
-  require("nvim-dapper.views.repl").setup(opts.repl or {})
-  require("nvim-dapper.views.output").setup(opts.output or {})
+  require("nvim-dapper.views.console").setup(opts.console or {})
   require("nvim-dapper.views.inline_values").setup(opts.inline_values or {})
 
   -- Opt-in global debugger keymap layer. A no-op unless

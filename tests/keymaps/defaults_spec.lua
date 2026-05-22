@@ -10,7 +10,7 @@ describe("nvim-dapper.keymaps.views", function()
   end)
 
   it("2.3a defines entries for every Phase-1 view id", function()
-    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "repl", "output" }) do
+    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "console" }) do
       assert.is_not_nil(views_defaults.defaults[id], "missing view: " .. id)
     end
   end)
@@ -28,7 +28,7 @@ describe("nvim-dapper.keymaps.views", function()
   end)
 
   it("2.3d cycle-view-next bound to L and cycle-view-prev bound to H in every view", function()
-    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "repl", "output" }) do
+    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "console" }) do
       local tbl = views_defaults.defaults[id]
       assert.equals("L", tbl["cycle-view-next"],
         id .. ": cycle-view-next should default to L")
@@ -48,7 +48,7 @@ describe("nvim-dapper.keymaps.views", function()
   -- is on a hard-coded "not bound by default" allowlist.
   it("2.3c covers every registered action OR is on the not-bound allowlist", function()
     -- Eagerly load each view (registers actions onto its action module).
-    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "repl", "output" }) do
+    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "console" }) do
       -- Fresh-load each view so its registration runs once.
       package.loaded["nvim-dapper.views." .. id] = nil
     end
@@ -78,7 +78,7 @@ describe("nvim-dapper.keymaps.views", function()
     -- exists (watches has one). For the test to be meaningful without
     -- coupling to view internals, we drive each view's `setup` and read
     -- `view.list_actions()`.
-    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "repl", "output" }) do
+    for _, id in ipairs({ "variables", "stack", "breakpoints", "watches", "console" }) do
       local view_path = "nvim-dapper.views." .. id
       package.loaded[view_path] = nil
       -- Reset the panel module to avoid duplicate-view-id registration errors

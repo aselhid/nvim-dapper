@@ -76,6 +76,9 @@ function M.apply_view_keymaps(buf, view_id, overrides)
   if overrides == false then return end
   if internal.is_view_installed(buf) then return end
 
+  views_mod._reject_legacy_view_id(view_id)
+  views_mod._reject_legacy_action_names(overrides)
+
   local defaults = views_mod.defaults[view_id]
   if defaults == nil then
     error(string.format(

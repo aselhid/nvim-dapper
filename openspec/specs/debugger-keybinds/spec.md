@@ -55,7 +55,7 @@ the global layer. The module's public surface MUST include:
 
 ### Requirement: View-local keybinds install on mount by default
 
-Each Phase 1 view's `on_mount` callback SHALL call `require("nvim-dapper.keymaps").apply_view_keymaps(buf, view_id)` for the six bundled views — `variables`, `stack`, `breakpoints`, `watches`, `repl`, `output`.
+Each Phase 1 view's `on_mount` callback SHALL call `require("nvim-dapper.keymaps").apply_view_keymaps(buf, view_id)` for the five bundled views — `variables`, `stack`, `breakpoints`, `watches`, `console`.
 The installer SHALL install one buffer-local mapping per entry in
 the view's resolved keymap table using `vim.keymap.set` with options
 `{ buffer = buf, nowait = true, silent = true, noremap = true,
@@ -132,13 +132,20 @@ The keymap defaults exposed at `require("nvim-dapper.keymaps").defaults.<view_id
   - `a` → `add-watch`
   - `dd` → `remove-watch`
   - `e` → `edit-watch-expression`
-- **repl view additionally**:
+- **console view additionally**:
   - `<CR>` (insert mode) → `submit`
   - `<C-p>` (insert mode) → `recall-previous`
   - `<C-n>` (insert mode) → `recall-next`
-  - `<C-l>` → `clear-transcript`
-- **output view additionally**:
-  - `<C-l>` → `clear-output`
+  - `<C-l>` → `clear-console`
+
+The defaults table MUST NOT expose a `repl` or `output` view-id key
+(both view ids are released as part of the
+`unify-output-and-repl-as-console` change). User configurations that
+pass overrides under those keys MUST raise a clear error at
+`setup()` time naming the removed view ids and pointing at
+`console` as the replacement. User configurations that target the
+action names `clear-transcript` or `clear-output` MUST raise a clear
+error naming `clear-console` as the replacement.
 
 The defaults MUST NOT bind any key in the user's `<leader>d?`
 namespace (reserved for AI features per `project.md` §3.10) and MUST
@@ -164,6 +171,14 @@ reserved for the opt-in global layer.
 - **AND** the user's focused frame in the session manager becomes
   the targeted frame
 
+#### Scenario: Console view default keymaps
+- **GIVEN** the console view is mounted with default config and a paused session
+- **WHEN** the user types `1+1` and presses `<CR>` in insert mode
+- **THEN** `views.console.dispatch("submit")` is invoked
+- **AND** pressing `<C-p>` in insert mode invokes `dispatch("recall-previous")`
+- **AND** pressing `<C-n>` in insert mode invokes `dispatch("recall-next")`
+- **AND** pressing `<C-l>` in normal mode invokes `dispatch("clear-console")`
+
 #### Scenario: L cycles to the next view; H cycles to the previous view
 - **GIVEN** three views `a`, `b`, `c` are registered and `a` is active
 - **WHEN** the user presses `L` in normal mode in any view's buffer
@@ -178,6 +193,17 @@ reserved for the opt-in global layer.
 - **THEN** no key begins with the substring `<leader>d` or with
   `<F` followed by a digit
 - **AND** the lint rule `keymap-namespace` enforces this constraint
+
+#### Scenario: Legacy view-id override raises
+- **WHEN** the user calls `setup({ keymaps = { repl = { ... } } })` or
+  `setup({ keymaps = { output = { ... } } })`
+- **THEN** the call raises an error naming the removed view id and pointing at `console`
+
+#### Scenario: Legacy action-name override raises
+- **WHEN** the user calls
+  `setup({ keymaps = { console = { ["clear-transcript"] = "<C-l>" } } })` or
+  `setup({ keymaps = { console = { ["clear-output"] = "<C-l>" } } })`
+- **THEN** the call raises an error naming the removed action and pointing at `clear-console`
 
 ### Requirement: View-local keymaps are user-overridable per action
 

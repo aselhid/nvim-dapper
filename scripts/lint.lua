@@ -966,27 +966,32 @@ local function rule_breakpoints_no_fs_api(tokens, in_breakpoints)
   return violations
 end
 
--- repl-view ownership rules (add-repl-view spec §"CI enforcement of view
--- ownership"). Two rules:
+-- console-view ownership rules (unify-output-and-repl-as-console spec). Two
+-- rules:
 --
--- A. `repl-no-parallel-hl`: files under `lua/nvim-dapper/views/repl/` MUST
---    NOT introduce or link any highlight group whose name begins with
---    `DapperRepl`. The shared `DapperVariables*` family is the canonical
---    surface.
+-- A. `console-no-parallel-hl`: files under `lua/nvim-dapper/views/console/`
+--    MUST NOT introduce or link any highlight group whose name begins with
+--    `DapperConsole` or `DapperRepl`. The shared `DapperVariables*` family
+--    is the canonical surface for typed-value rendering; `DapperOutput*` is
+--    the canonical surface for category pills.
 --
--- B. `repl-no-fs-api`: ALL filesystem read AND write primitives are banned
---    from `lua/nvim-dapper/views/repl/` — the REPL view persists no state
---    to disk in v1 (design D5). Both reads AND writes are forbidden
---    (stronger than watches-view's lint which permits fs_read for persist.lua).
-local function is_repl_view_module(path)
-  return path:find("/nvim%-dapper/views/repl/") ~= nil
-      or path:match("/nvim%-dapper/views/repl%.lua$") ~= nil
+-- B. `console-no-fs-api`: ALL filesystem read AND write primitives are banned
+--    from `lua/nvim-dapper/views/console/` — the console view persists no
+--    state to disk.
+local function is_console_view_module(path)
+  return path:find("/nvim%-dapper/views/console/") ~= nil
+      or path:match("/nvim%-dapper/views/console%.lua$") ~= nil
 end
 
-local function rule_repl_no_parallel_hl(src, in_repl)
-  if not in_repl then return {} end
+local function rule_console_no_parallel_hl(src, in_console)
+  if not in_console then return {} end
   local violations = {}
   local PATTERNS = {
+    "hi%s+default%s+link%s+DapperConsole[%w_]*",
+    "hi%s+link%s+DapperConsole[%w_]*",
+    "nvim_set_hl%s*%([^,]*,%s*[\"']DapperConsole[%w_]*[\"']",
+    "hl_group%s*=%s*[\"']DapperConsole[%w_]*[\"']",
+    "link%s*=%s*[\"']DapperConsole[%w_]*[\"']",
     "hi%s+default%s+link%s+DapperRepl[%w_]*",
     "hi%s+link%s+DapperRepl[%w_]*",
     "nvim_set_hl%s*%([^,]*,%s*[\"']DapperRepl[%w_]*[\"']",
@@ -1003,8 +1008,8 @@ local function rule_repl_no_parallel_hl(src, in_repl)
       end
       prev = s
       violations[#violations + 1] = {
-        line = line, rule = "repl-no-parallel-hl",
-        msg  = "DapperRepl* highlight group is forbidden under views/repl/; render via the shared DapperVariables* family",
+        line = line, rule = "console-no-parallel-hl",
+        msg  = "DapperConsole* / DapperRepl* highlight groups are forbidden under views/console/; render via DapperVariables* (values) and DapperOutput* (category pills)",
       }
       i = e + 1
     end
@@ -1012,18 +1017,15 @@ local function rule_repl_no_parallel_hl(src, in_repl)
   return violations
 end
 
-local function rule_repl_no_fs_api(tokens, in_repl)
-  if not in_repl then return {} end
+local function rule_console_no_fs_api(tokens, in_console)
+  if not in_console then return {} end
   local violations = {}
-  -- vim.fn.readfile / vim.fn.writefile / vim.fn.delete / vim.fn.system
   local VIM_FN_FORBIDDEN = {
     readfile = true, writefile = true, delete = true, system = true,
   }
-  -- vim.uv.fs_open / fs_write / fs_unlink / fs_rename
   local VIM_UV_FORBIDDEN = {
     fs_open = true, fs_write = true, fs_unlink = true, fs_rename = true,
   }
-  -- io.open / io.read / io.write
   local IO_FORBIDDEN = { open = true, read = true, write = true }
 
   for i, t in ipairs(tokens) do
@@ -1033,13 +1035,13 @@ local function rule_repl_no_fs_api(tokens, in_repl)
       if p1 and p1.value == "." and id1 and p2 and p2.value == "." and id2 then
         if id1.value == "fn" and VIM_FN_FORBIDDEN[id2.value] then
           violations[#violations + 1] = {
-            line = t.line, rule = "repl-no-fs-api",
-            msg  = "vim.fn." .. id2.value .. " is forbidden under views/repl/ (no persistence in v1)",
+            line = t.line, rule = "console-no-fs-api",
+            msg  = "vim.fn." .. id2.value .. " is forbidden under views/console/ (no persistence)",
           }
         elseif (id1.value == "uv" or id1.value == "loop") and VIM_UV_FORBIDDEN[id2.value] then
           violations[#violations + 1] = {
-            line = t.line, rule = "repl-no-fs-api",
-            msg  = "vim.uv." .. id2.value .. " is forbidden under views/repl/ (no persistence in v1)",
+            line = t.line, rule = "console-no-fs-api",
+            msg  = "vim.uv." .. id2.value .. " is forbidden under views/console/ (no persistence)",
           }
         end
       end
@@ -1048,8 +1050,8 @@ local function rule_repl_no_fs_api(tokens, in_repl)
       local p1 = tokens[i+1]; local id1 = tokens[i+2]
       if p1 and p1.value == "." and id1 and IO_FORBIDDEN[id1.value] then
         violations[#violations + 1] = {
-          line = t.line, rule = "repl-no-fs-api",
-          msg  = "io." .. id1.value .. " is forbidden under views/repl/ (no persistence in v1)",
+          line = t.line, rule = "console-no-fs-api",
+          msg  = "io." .. id1.value .. " is forbidden under views/console/ (no persistence)",
         }
       end
     end
@@ -1110,58 +1112,6 @@ local function rule_breakpoints_no_signs(tokens, in_breakpoints)
           line = t.line,
           rule = "breakpoints-no-signs",
           msg  = "vim.fn." .. id2.value .. " is forbidden under views/breakpoints/; source-buffer signs belong to add-breakpoints-signs (separate proposal)",
-        }
-      end
-    end
-  end
-  return violations
-end
-
--- output-view ownership rules (add-output-view spec §"CI enforcement of view
--- ownership"). One rule:
---
--- `output-no-fs-api`: ALL filesystem read AND write primitives are banned from
--- `lua/nvim-dapper/views/output/` — the output view persists no state to disk.
-local function is_output_view_module(path)
-  return path:find("/nvim%-dapper/views/output/") ~= nil
-      or path:match("/nvim%-dapper/views/output%.lua$") ~= nil
-end
-
-local function rule_output_no_fs_api(tokens, in_output)
-  if not in_output then return {} end
-  local violations = {}
-  local VIM_FN_FORBIDDEN = {
-    readfile = true, writefile = true, delete = true, system = true,
-  }
-  local VIM_UV_FORBIDDEN = {
-    fs_open = true, fs_write = true, fs_unlink = true, fs_rename = true,
-  }
-  local IO_FORBIDDEN = { open = true, read = true, write = true }
-
-  for i, t in ipairs(tokens) do
-    if t.kind == "id" and t.value == "vim" then
-      local p1 = tokens[i+1]; local id1 = tokens[i+2]
-      local p2 = tokens[i+3]; local id2 = tokens[i+4]
-      if p1 and p1.value == "." and id1 and p2 and p2.value == "." and id2 then
-        if id1.value == "fn" and VIM_FN_FORBIDDEN[id2.value] then
-          violations[#violations + 1] = {
-            line = t.line, rule = "output-no-fs-api",
-            msg  = "vim.fn." .. id2.value .. " is forbidden under views/output/ (no persistence)",
-          }
-        elseif (id1.value == "uv" or id1.value == "loop") and VIM_UV_FORBIDDEN[id2.value] then
-          violations[#violations + 1] = {
-            line = t.line, rule = "output-no-fs-api",
-            msg  = "vim.uv." .. id2.value .. " is forbidden under views/output/ (no persistence)",
-          }
-        end
-      end
-    end
-    if t.kind == "id" and t.value == "io" then
-      local p1 = tokens[i+1]; local id1 = tokens[i+2]
-      if p1 and p1.value == "." and id1 and IO_FORBIDDEN[id1.value] then
-        violations[#violations + 1] = {
-          line = t.line, rule = "output-no-fs-api",
-          msg  = "io." .. id1.value .. " is forbidden under views/output/ (no persistence)",
         }
       end
     end
@@ -1259,11 +1209,9 @@ local function lint_file(path)
   for _, v in ipairs(rule_breakpoints_no_signs(tokens, in_breakpoints)) do all[#all + 1] = v end
   local in_stack = is_stack_view_module(path)
   for _, v in ipairs(rule_stack_no_parallel_hl(src, in_stack)) do all[#all + 1] = v end
-  local in_repl = is_repl_view_module(path)
-  for _, v in ipairs(rule_repl_no_parallel_hl(src, in_repl)) do all[#all + 1] = v end
-  for _, v in ipairs(rule_repl_no_fs_api(tokens, in_repl)) do all[#all + 1] = v end
-  local in_output = is_output_view_module(path)
-  for _, v in ipairs(rule_output_no_fs_api(tokens, in_output)) do all[#all + 1] = v end
+  local in_console = is_console_view_module(path)
+  for _, v in ipairs(rule_console_no_parallel_hl(src, in_console)) do all[#all + 1] = v end
+  for _, v in ipairs(rule_console_no_fs_api(tokens, in_console)) do all[#all + 1] = v end
 
   table.sort(all, function(a, b) return a.line < b.line end)
   for _, v in ipairs(all) do
@@ -1299,7 +1247,7 @@ M._test_hooks = {
   tokenize                  = tokenize,
   rule_conventions_shadow   = rule_conventions_shadow,
   rule_old_conventions_path = rule_old_conventions_path,
-  rule_repl_no_fs_api       = rule_repl_no_fs_api,
+  rule_console_no_fs_api    = rule_console_no_fs_api,
 }
 
 -- Allow `lua scripts/lint.lua <root...>` invocation.
