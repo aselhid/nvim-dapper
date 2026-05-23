@@ -1,4 +1,4 @@
--- Tests for split-layout (two-pane) behavior of nvim-dapper.panel.main.
+-- Tests for configurable indexed splits in nvim-dapper.panel.main.
 -- Run with:
 --   nvim --headless -u tests/minimal_init.lua \
 --     -c "lua require('plenary.test_harness').test_directory('tests/panel/main/', { sequential = true })" \
@@ -15,13 +15,12 @@ end
 
 local panel
 
----@return table  spec
-local function make_spec(id, pane, hooks)
+---@return table spec
+local function make_spec(id, hooks)
   hooks = hooks or {}
   return {
     id     = id,
     name   = hooks.name or id,
-    pane   = pane,
     render = hooks.render or function() end,
     on_mount   = hooks.on_mount,
     on_unmount = hooks.on_unmount,
@@ -31,7 +30,7 @@ local function make_spec(id, pane, hooks)
   }
 end
 
-describe("panel.main split layout", function()
+describe("panel.main configurable splits", function()
   before_each(function()
     H.reset()
     H.setup()
@@ -43,112 +42,169 @@ describe("panel.main split layout", function()
     H.teardown()
   end)
 
-  -- ── 1. Config & validation ──────────────────────────────────────────────
+  -- ── 1. Config validation ───────────────────────────────────────────────
 
-  it("1.3a accepts layout = 'split' and rejects unknown layout", function()
-    assert.has_no.errors(function() panel.setup({ layout = "split" }) end)
+  it("1.1 omitted splits keeps one split with all registered views", function()
+    panel.setup({})
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("console"))
+    panel.open()
+    assert.is_truthy(panel.split_win(1))
+    assert.is_nil(panel.split_win(2))
+    assert.are.same({ "variables", "console" }, panel.list_views(1))
+  end)
+
+  it("1.1 view shorthand normalizes to a split view list with deferred resolution", function()
+    panel.setup({ splits = { { view = "console" } } })
+    assert.are.same({ "console" }, panel.list_views(1))
+    panel.register_view(make_spec("console"))
+    panel.open()
+    assert.equals("console", panel.split_view(1))
+  end)
+
+  it("1.2 rejects invalid split definitions", function()
+    assert.has_error(function() panel.setup({ splits = {} }) end)
+    assert.has_error(function() panel.setup({ splits = { { views = {} } } }) end)
+    assert.has_error(function() panel.setup({ splits = { { views = { "a", 42 } } } }) end)
+    assert.has_error(function() panel.setup({ splits = { { view = "a" }, { views = { "a" } } } }) end)
+    assert.has_error(function() panel.setup({ splits = { { view = "a", extra = true } } }) end)
+    assert.has_error(function() panel.setup({ splits = { { view = "a", views = { "b" } } } }) end)
+  end)
+
+  it("1.3 rejects legacy layout and panes options with migration errors", function()
+    assert.has_error(function() panel.setup({ layout = "split" }) end)
+    assert.has_error(function() panel.setup({ panes = { { "variables" } } }) end)
+  end)
+
+  it("1.4 validates split size grammar", function()
+    assert.has_no.errors(function() panel.setup({ splits = { { view = "a", size = 10 } } }) end)
     panel._reset()
-    assert.has_error(function() panel.setup({ layout = "triple" }) end)
+    assert.has_no.errors(function() panel.setup({ splits = { { view = "a", size = "45%" } } }) end)
+    for _, size in ipairs({ 0, -1, 0.45, 2.5, "0%", "-1%", "45", "x%", true }) do
+      panel._reset()
+      assert.has_error(function() panel.setup({ splits = { { view = "a", size = size } } }) end)
+    end
   end)
 
-  it("1.3b two-entry panes requires layout = split", function()
-    assert.has_error(function()
-      panel.setup({ panes = { { "variables" }, { "console" } } })
-    end)
+  it("1.5 unresolved configured view raises at open and leaves panel closed", function()
+    panel.setup({ splits = { { view = "missing" } } })
+    assert.has_error(function() panel.open() end)
+    assert.is_false(panel.is_open())
   end)
 
-  it("1.3c single-entry panes rejected under layout = split", function()
-    assert.has_error(function()
-      panel.setup({ layout = "split", panes = { { "variables" } } })
-    end)
-  end)
+  -- ── 2. Indexed split state ─────────────────────────────────────────────
 
-  it("1.3d two-entry panes accepted under layout = split", function()
-    assert.has_no.errors(function()
-      panel.setup({ layout = "split", panes = { { "a" }, { "b" } } })
-    end)
-  end)
-
-  it("1.3e three or more panes are rejected", function()
-    assert.has_error(function()
-      panel.setup({ panes = { { "a" }, { "b" }, { "c" } } })
-    end)
-  end)
-
-  it("1.3f multiple ids in one pane entry are rejected", function()
-    assert.has_error(function()
-      panel.setup({ panes = { { "a", "b" } } })
-    end)
-  end)
-
-  -- ── 2. Pane-aware view registration ─────────────────────────────────────
-
-  it("2.4a register_view records pane in insertion order", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("console",   "right"))
-    panel.register_view(make_spec("stack",     "left"))
-    panel.register_view(make_spec("breakpoints", "left"))
-    assert.are.same({ "variables", "stack", "breakpoints" }, panel.list_views("left"))
-    assert.are.same({ "console" }, panel.list_views("right"))
-    assert.are.same({ "variables", "console", "stack", "breakpoints" }, panel.list_views())
-  end)
-
-  it("2.4b register_view rejects invalid pane value", function()
+  it("2.2 register_view rejects layout ownership fields", function()
     panel.setup({})
     assert.has_error(function()
-      panel.register_view(make_spec("a", "middle"))
+      local spec = make_spec("a")
+      spec.pane = "left"
+      panel.register_view(spec)
     end)
-  end)
-
-  it("2.4c split layout requires pane on register_view", function()
-    panel.setup({ layout = "split" })
     assert.has_error(function()
-      panel.register_view(make_spec("a", nil))
+      local spec = make_spec("b")
+      spec.split = 1
+      panel.register_view(spec)
     end)
   end)
 
-  it("2.4d single layout records pane but does not require it", function()
-    panel.setup({})
-    assert.has_no.errors(function() panel.register_view(make_spec("a", nil)) end)
-    assert.has_no.errors(function() panel.register_view(make_spec("b", "left")) end)
-    -- All views participate in one switcher under single layout.
-    assert.are.same({ "a", "b" }, panel.list_views())
-  end)
-
-  it("2.4e list_views with unknown pane name raises", function()
-    panel.setup({ layout = "split" })
-    assert.has_error(function() panel.list_views("middle") end)
-  end)
-
-  -- ── 3. Split-layout placement ──────────────────────────────────────────
-
-  it("3.4a open in split layout creates two 50/50 panes with no flash", function()
-    panel.setup({ layout = "split", placement = "bottom", height = 12 })
-    local left_mount_buf, right_mount_buf
-    panel.register_view(make_spec("L", "left",  { on_mount = function(buf) left_mount_buf  = buf end }))
-    panel.register_view(make_spec("R", "right", { on_mount = function(buf) right_mount_buf = buf end }))
+  it("2.3 indexed accessors expose split windows and active views", function()
+    panel.setup({ splits = { { view = "variables" }, { view = "console" } } })
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("console"))
     panel.open()
-    local lw = panel.pane_win("left")
-    local rw = panel.pane_win("right")
-    assert.is_truthy(lw)
-    assert.is_truthy(rw)
-    assert.are_not.equal(lw, rw)
-    -- The buffer attached to each pane window MUST be that pane's view buffer.
-    assert.equals(left_mount_buf,  vim.api.nvim_win_get_buf(lw))
-    assert.equals(right_mount_buf, vim.api.nvim_win_get_buf(rw))
-    -- 50/50 within ±1 col.
-    local diff = math.abs(vim.api.nvim_win_get_width(lw) - vim.api.nvim_win_get_width(rw))
-    assert.is_true(diff <= 1, "expected 50/50 split, got widths " ..
-      vim.api.nvim_win_get_width(lw) .. " vs " .. vim.api.nvim_win_get_width(rw))
+    assert.equals("variables", panel.split_view(1))
+    assert.equals("console", panel.split_view(2))
+    assert.is_truthy(panel.split_win(1))
+    assert.is_truthy(panel.split_win(2))
+    assert.are_not.equal(panel.split_win(1), panel.split_win(2))
   end)
 
-  it("3.4b common window options applied to both panes", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("L", "left"))
-    panel.register_view(make_spec("R", "right"))
+  it("2.4 list_views is split-scoped with an index and validates the index", function()
+    panel.setup({ splits = {
+      { views = { "variables", "stack" } },
+      { view = "console" },
+    } })
+    assert.are.same({ "variables", "stack" }, panel.list_views(1))
+    assert.are.same({ "console" }, panel.list_views(2))
+    assert.has_error(function() panel.list_views(0) end)
+    assert.has_error(function() panel.list_views("left") end)
+  end)
+
+  it("2.4 current_view and get_win follow focused split with outside fallback", function()
+    panel.setup({ splits = { { view = "variables" }, { view = "console" } } })
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("console"))
     panel.open()
-    for _, w in ipairs({ panel.pane_win("left"), panel.pane_win("right") }) do
+    vim.api.nvim_set_current_win(panel.split_win(2))
+    assert.equals("console", panel.current_view())
+    assert.equals(panel.split_win(2), panel.get_win())
+    vim.cmd("topleft new")
+    assert.equals("variables", panel.current_view())
+    assert.equals(panel.split_win(1), panel.get_win())
+  end)
+
+  -- ── 3. Split window layout ─────────────────────────────────────────────
+
+  it("3.1 creates N flat sibling splits left-to-right for bottom placement", function()
+    panel.setup({ placement = "bottom", height = 10, splits = {
+      { view = "a" }, { view = "b" }, { view = "c" },
+    } })
+    panel.register_view(make_spec("a"))
+    panel.register_view(make_spec("b"))
+    panel.register_view(make_spec("c"))
+    panel.open()
+    local p1 = vim.api.nvim_win_get_position(panel.split_win(1))
+    local p2 = vim.api.nvim_win_get_position(panel.split_win(2))
+    local p3 = vim.api.nvim_win_get_position(panel.split_win(3))
+    assert.is_true(p1[2] < p2[2] and p2[2] < p3[2])
+  end)
+
+  it("3.2 creates top-to-bottom splits for right placement", function()
+    panel.setup({ placement = "right", width = 30, splits = {
+      { view = "a" }, { view = "b" },
+    } })
+    panel.register_view(make_spec("a"))
+    panel.register_view(make_spec("b"))
+    panel.open()
+    local p1 = vim.api.nvim_win_get_position(panel.split_win(1))
+    local p2 = vim.api.nvim_win_get_position(panel.split_win(2))
+    assert.is_true(p1[1] < p2[1])
+  end)
+
+  it("3.3 applies integer, percent, and omitted split sizes", function()
+    panel.setup({ placement = "bottom", height = 10, splits = {
+      { view = "a", size = 20 },
+      { view = "b", size = "25%" },
+      { view = "c" },
+    } })
+    panel.register_view(make_spec("a"))
+    panel.register_view(make_spec("b"))
+    panel.register_view(make_spec("c"))
+    panel.open()
+    assert.equals(20, vim.api.nvim_win_get_width(panel.split_win(1)))
+    assert.is_true(vim.api.nvim_win_get_width(panel.split_win(2)) > 0)
+    assert.is_true(vim.api.nvim_win_get_width(panel.split_win(3)) > 0)
+  end)
+
+  it("3.4 oversized layout raises and leaves no panel windows open", function()
+    panel.setup({ placement = "bottom", height = 10, splits = {
+      { view = "a", size = 9999 },
+      { view = "b" },
+    } })
+    panel.register_view(make_spec("a"))
+    panel.register_view(make_spec("b"))
+    assert.has_error(function() panel.open() end)
+    assert.is_false(panel.is_open())
+  end)
+
+  it("3.5 applies common window-local options to every split", function()
+    panel.setup({ splits = { { view = "a" }, { view = "b" } } })
+    panel.register_view(make_spec("a"))
+    panel.register_view(make_spec("b"))
+    panel.open()
+    for i = 1, 2 do
+      local w = panel.split_win(i)
       assert.equals("no", vim.wo[w].signcolumn)
       assert.is_false(vim.wo[w].number)
       assert.is_false(vim.wo[w].relativenumber)
@@ -156,279 +212,101 @@ describe("panel.main split layout", function()
     end
   end)
 
-  -- ── 4. State accessors ────────────────────────────────────────────────
+  -- ── 4. Switching, winbar, lifecycle ────────────────────────────────────
 
-  it("4.8a pane_win/pane_view return nil when closed", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("L", "left"))
-    panel.register_view(make_spec("R", "right"))
-    assert.is_nil(panel.pane_win("left"))
-    assert.is_nil(panel.pane_win("right"))
-    assert.is_nil(panel.pane_view("left"))
-    assert.is_nil(panel.pane_view("right"))
-  end)
-
-  it("4.8b pane_view returns nil for unused pane in single layout", function()
-    panel.setup({})
-    panel.register_view(make_spec("a", nil))
-    panel.open()
-    assert.equals("a", panel.pane_view("left"))
-    assert.is_nil(panel.pane_view("right"))
-  end)
-
-  it("4.8c pane_view exposes per-pane active view in split", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("console",   "right"))
-    panel.open()
-    assert.equals("variables", panel.pane_view("left"))
-    assert.equals("console",   panel.pane_view("right"))
-  end)
-
-  it("4.8d current_view returns the focused pane's view in split", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("L", "left"))
-    panel.register_view(make_spec("R", "right"))
-    panel.open()
-    vim.api.nvim_set_current_win(panel.pane_win("right"))
-    assert.equals("R", panel.current_view())
-    vim.api.nvim_set_current_win(panel.pane_win("left"))
-    assert.equals("L", panel.current_view())
-  end)
-
-  it("4.8e current_view falls back to left when focus outside both panes", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("L", "left"))
-    panel.register_view(make_spec("R", "right"))
-    panel.open()
-    -- Create and focus an unrelated window.
-    vim.cmd("topleft new")
-    assert.equals("L", panel.current_view())
-  end)
-
-  it("4.8f get_win returns focused pane's window in split", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("L", "left"))
-    panel.register_view(make_spec("R", "right"))
-    panel.open()
-    vim.api.nvim_set_current_win(panel.pane_win("right"))
-    assert.equals(panel.pane_win("right"), panel.get_win())
-  end)
-
-  it("4.8g list_views with pane arg is pane-scoped", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("stack", "left"))
-    panel.register_view(make_spec("console", "right"))
-    assert.are.same({ "variables", "stack" }, panel.list_views("left"))
-    assert.are.same({ "console" }, panel.list_views("right"))
-  end)
-
-  it("4.8h list_views returns fresh copies", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("L", "left"))
-    panel.register_view(make_spec("R", "right"))
-    local a = panel.list_views("left")
-    local b = panel.list_views("left")
-    assert.are_not.equal(a, b)
-    table.insert(a, "X")
-    assert.are.same({ "L" }, panel.list_views("left"))
-  end)
-
-  -- ── 5. Open/close lifecycle ────────────────────────────────────────────
-
-  it("5.7a empty pane raises clear error at open", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("L", "left"))
-    -- No right-pane view registered.
-    local ok, err = pcall(panel.open)
-    assert.is_false(ok)
-    assert.is_truthy(err:match("pane %\"right%\" has zero registered"))
-  end)
-
-  it("5.7b close-as-unit closes both pane windows", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("L", "left"))
-    panel.register_view(make_spec("R", "right"))
-    panel.open()
-    panel.close()
-    assert.is_nil(panel.pane_win("left"))
-    assert.is_nil(panel.pane_win("right"))
-    assert.is_false(panel.is_open())
-  end)
-
-  it("5.7c half-close via :q closes the surviving pane", function()
-    panel.setup({ layout = "split" })
+  it("4.1 close and user-closing one split close the panel as a unit", function()
+    panel.setup({ splits = { { view = "a" }, { view = "b" } } })
     local blurred = {}
-    panel.register_view(make_spec("L", "left",  { on_blur = function() blurred[#blurred+1] = "L" end }))
-    panel.register_view(make_spec("R", "right", { on_blur = function() blurred[#blurred+1] = "R" end }))
+    panel.register_view(make_spec("a", { on_blur = function() blurred[#blurred + 1] = "a" end }))
+    panel.register_view(make_spec("b", { on_blur = function() blurred[#blurred + 1] = "b" end }))
     panel.open()
-    -- Close the left pane window via direct API (simulates :q).
-    local lw = panel.pane_win("left")
-    vim.api.nvim_win_close(lw, true)
-    -- WinClosed autocmd should fire synchronously inside the close.
+    vim.api.nvim_win_close(panel.split_win(1), true)
     vim.wait(50)
     assert.is_false(panel.is_open())
-    assert.is_nil(panel.pane_win("left"))
-    assert.is_nil(panel.pane_win("right"))
-    -- Both panes' on_blur invoked.
     table.sort(blurred)
-    assert.are.same({ "L", "R" }, blurred)
+    assert.are.same({ "a", "b" }, blurred)
   end)
 
-  it("5.7d reopen restores last-active per pane", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("stack",     "left"))
-    panel.register_view(make_spec("console",   "right"))
+  it("4.2 show_view focuses and switches only the owning split", function()
+    panel.setup({ splits = {
+      { views = { "variables", "stack" } },
+      { view = "console" },
+    } })
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("stack"))
+    panel.register_view(make_spec("console"))
     panel.open()
-    panel.show_view("stack")  -- left pane now on stack
+    panel.show_view("stack")
+    assert.equals("stack", panel.split_view(1))
+    assert.equals("console", panel.split_view(2))
+    panel.show_view("console")
+    assert.equals(panel.split_win(2), vim.api.nvim_get_current_win())
+  end)
+
+  it("4.3 cycle_view cycles only within the focused split and no-ops outside", function()
+    panel.setup({ splits = {
+      { views = { "variables", "stack" } },
+      { view = "console" },
+    } })
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("stack"))
+    panel.register_view(make_spec("console"))
+    panel.open()
+    vim.api.nvim_set_current_win(panel.split_win(1))
+    panel.cycle_view("next")
+    assert.equals("stack", panel.split_view(1))
+    assert.equals("console", panel.split_view(2))
+    vim.cmd("topleft new")
+    panel.cycle_view("next")
+    assert.equals("stack", panel.split_view(1))
+  end)
+
+  it("4.4 reopens with each split's last-active view", function()
+    panel.setup({ splits = {
+      { views = { "variables", "stack" } },
+      { views = { "watches", "console" } },
+    } })
+    for _, id in ipairs({ "variables", "stack", "watches", "console" }) do
+      panel.register_view(make_spec(id))
+    end
+    panel.open()
+    panel.show_view("stack")
+    panel.show_view("console")
     panel.close()
     panel.open()
-    assert.equals("stack",   panel.pane_view("left"))
-    assert.equals("console", panel.pane_view("right"))
+    assert.equals("stack", panel.split_view(1))
+    assert.equals("console", panel.split_view(2))
   end)
 
-  it("5.7e initial-view config via panes seeds both panes", function()
-    panel.setup({ layout = "split", panes = { { "stack" }, { "console" } } })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("stack",     "left"))
-    panel.register_view(make_spec("console",   "right"))
+  it("4.5 winbar is scoped per split and click switches only that split", function()
+    panel.setup({ splits = {
+      { views = { "a", "b", "c" } },
+      { view = "x" },
+    } })
+    for _, id in ipairs({ "a", "b", "c", "x" }) do
+      panel.register_view(make_spec(id, { name = id:upper() }))
+    end
     panel.open()
-    assert.equals("stack",   panel.pane_view("left"))
-    assert.equals("console", panel.pane_view("right"))
+    local wb1 = vim.wo[panel.split_win(1)].winbar
+    local wb2 = vim.wo[panel.split_win(2)].winbar
+    assert.is_truthy(wb1:find("A", 1, true))
+    assert.is_truthy(wb1:find("B", 1, true))
+    assert.is_falsy(wb1:find(" X ", 1, true))
+    assert.is_truthy(wb2:find(" X ", 1, true))
+    panel._winbar_click(2, 1, "l", "")
+    assert.equals("b", panel.split_view(1))
+    assert.equals("x", panel.split_view(2))
   end)
 
-  it("5.7f panes pane-mismatch raises at open", function()
-    panel.setup({ layout = "split", panes = { { "console" }, { "variables" } } })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("console",   "right"))
-    assert.has_error(function() panel.open() end)
-  end)
-
-  -- ── 6. Pane-scoped switching ───────────────────────────────────────────
-
-  it("6.5a show_view in split focuses the owning pane", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("console",   "right"))
-    panel.open()
-    vim.api.nvim_set_current_win(panel.pane_win("left"))
-    panel.show_view("console")
-    assert.equals(panel.pane_win("right"), vim.api.nvim_get_current_win())
-    assert.equals("console", panel.pane_view("right"))
-    assert.equals("variables", panel.pane_view("left"))
-  end)
-
-  it("6.5b cycle_view only affects focused pane", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("stack",     "left"))
-    panel.register_view(make_spec("console",   "right"))
-    panel.open()
-    vim.api.nvim_set_current_win(panel.pane_win("left"))
-    panel.cycle_view("next")
-    assert.equals("stack",   panel.pane_view("left"))
-    assert.equals("console", panel.pane_view("right"))
-  end)
-
-  it("6.5c cycle_view from outside panes is a no-op", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("stack",     "left"))
-    panel.register_view(make_spec("console",   "right"))
-    panel.open()
-    vim.cmd("topleft new")  -- focus an unrelated window
-    panel.cycle_view("next")
-    assert.equals("variables", panel.pane_view("left"))
-    assert.equals("console",   panel.pane_view("right"))
-  end)
-
-  it("6.5d cycle_view wraps per pane", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("a", "left"))
-    panel.register_view(make_spec("b", "left"))
-    panel.register_view(make_spec("c", "right"))
-    panel.open()
-    vim.api.nvim_set_current_win(panel.pane_win("left"))
-    panel.cycle_view("next")        -- a -> b
-    panel.cycle_view("next")        -- b -> a (wrap)
-    assert.equals("a", panel.pane_view("left"))
-  end)
-
-  it("6.5e show_view opens both panes when panel closed", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left"))
-    panel.register_view(make_spec("console",   "right"))
-    panel.show_view("console")
-    assert.is_true(panel.is_open())
-    assert.equals("console",   panel.pane_view("right"))
-    assert.equals("variables", panel.pane_view("left"))
-  end)
-
-  -- ── 7. Session re-dispatch fans out ────────────────────────────────────
-
-  it("7.3a both panes' mounted views receive events in registration order", function()
-    panel.setup({ layout = "split" })
-    local order_log = {}
-    local non_bp = require("tests.helpers.non_bp_event_recorder")
-    panel.register_view(make_spec("variables", "left",  {
-      on_session_event = non_bp.skip_bp(function() order_log[#order_log+1] = "variables" end),
-    }))
-    panel.register_view(make_spec("console", "right", {
-      on_session_event = non_bp.skip_bp(function() order_log[#order_log+1] = "console" end),
+  it("4.6 lifecycle context exposes split_id and active split window", function()
+    panel.setup({ splits = { { view = "a" }, { view = "b" } } })
+    local seen
+    panel.register_view(make_spec("a"))
+    panel.register_view(make_spec("b", {
+      on_focus = function(_, ctx) seen = { win = ctx.win, split_id = ctx.split_id } end,
     }))
     panel.open()
-    H.start_session("s1")
-    H.init_session("s1")  -- fires session_started
-    assert.are.same({ "variables", "console" }, order_log)
-  end)
-
-  it("7.3b unmounted views in either pane do not receive events", function()
-    panel.setup({ layout = "split" })
-    local mounted_log = {}
-    local non_bp = require("tests.helpers.non_bp_event_recorder")
-    panel.register_view(make_spec("variables", "left",  {
-      on_session_event = non_bp.skip_bp(function() mounted_log[#mounted_log+1] = "variables" end),
-    }))
-    panel.register_view(make_spec("stack",     "left",  {
-      on_session_event = non_bp.skip_bp(function() mounted_log[#mounted_log+1] = "stack" end),
-    }))
-    panel.register_view(make_spec("console",   "right", {
-      on_session_event = non_bp.skip_bp(function() mounted_log[#mounted_log+1] = "console" end),
-    }))
-    panel.open()
-    -- `stack` was registered but never activated, so should NOT be mounted.
-    H.start_session("s1")
-    H.init_session("s1")
-    table.sort(mounted_log)
-    assert.are.same({ "console", "variables" }, mounted_log)
-  end)
-
-  -- ── 9. Winbar (per-pane) ───────────────────────────────────────────────
-
-  it("9.3a split-layout winbar is scoped per pane", function()
-    panel.setup({ layout = "split" })
-    panel.register_view(make_spec("variables", "left",  { name = "Variables" }))
-    panel.register_view(make_spec("stack",     "left",  { name = "Stack" }))
-    panel.register_view(make_spec("console",   "right", { name = "Console" }))
-    panel.open()
-    local lwb = vim.wo[panel.pane_win("left")].winbar
-    local rwb = vim.wo[panel.pane_win("right")].winbar
-    assert.is_truthy(lwb:find("Variables", 1, true))
-    assert.is_truthy(lwb:find("Stack",     1, true))
-    assert.is_falsy(lwb:find("Console", 1, true))
-    assert.is_truthy(rwb:find("Console", 1, true))
-    assert.is_falsy(rwb:find("Variables", 1, true))
-  end)
-
-  it("9.3b single layout winbar unchanged (all views in one switcher)", function()
-    panel.setup({})
-    panel.register_view(make_spec("variables", "left",  { name = "Variables" }))
-    panel.register_view(make_spec("console",   "right", { name = "Console" }))
-    panel.open()
-    local wb = vim.wo[panel.pane_win("left")].winbar
-    assert.is_truthy(wb:find("Variables", 1, true))
-    assert.is_truthy(wb:find("Console",   1, true))
+    assert.equals(panel.split_win(2), seen.win)
+    assert.equals(2, seen.split_id)
   end)
 end)

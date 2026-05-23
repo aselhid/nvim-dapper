@@ -1,102 +1,84 @@
 --- Main panel for nvim-dapper.
 ---
---- Owns one or two Neovim windows (panes) and one scratch buffer per
---- registered view. Views are added via `panel.register_view(spec)`; switching
---- between views is O(1) (an `nvim_win_set_buf` call plus `on_blur` /
---- `on_focus`).
----
---- Layout:
----   - `layout = "single"` (default): one pane (`wins.left`). All registered
----     views participate in one switcher, in global insertion order.
----   - `layout = "split"`: two panes (`wins.left`, `wins.right`) in a 50/50
----     horizontal split inside the chosen placement region. Each pane has
----     its own active view, last-active view, and switcher list scoped to
----     views whose `pane` field matches.
----
---- ViewSpec shape:
----   {
----     id   = "variables",                  -- required, unique, kebab-case
----     name = "Variables",                  -- required, human-readable
----     render = function(buf, ctx) end,     -- required
----     pane = "left" | "right",             -- optional in single, required in split
----     on_mount   = function(buf, ctx) end, -- optional
----     on_unmount = function(buf, ctx) end, -- optional
----     on_focus   = function(buf, ctx) end, -- optional
----     on_blur    = function(buf, ctx) end, -- optional
----     on_session_event = function(buf, event, ctx) end, -- optional
----   }
----
---- See docs/main-panel.md for the full API and lifecycle ordering.
+--- Owns one or more indexed panel split windows and one scratch buffer per
+--- registered view. Layout assignment is configured with `panel.splits`;
+--- omitting it creates one split containing all registered views.
 
 local api = vim.api
 
 local placement_adapters = require("nvim-dapper.panel.main.placement")
 local split_layout       = require("nvim-dapper.panel.main.split_layout")
 
----Resolved through `require` at each call site so the test harness, which
----reloads `nvim-dapper.session` between cases, picks up the current module.
 local function get_session()
   return require("nvim-dapper.session")
 end
 
-local AUGROUP_NAME    = "dapper-main-panel"
-local SUBSCRIBER_ID   = "main-panel"
-local HL_ACTIVE       = "DapperPanelActiveView"
-local HL_INACTIVE     = "DapperPanelInactiveView"
-
-local PANES = { "left", "right" }
+local AUGROUP_NAME  = "dapper-main-panel"
+local SUBSCRIBER_ID = "main-panel"
+local HL_ACTIVE     = "DapperPanelActiveView"
+local HL_INACTIVE   = "DapperPanelInactiveView"
 
 local M = {}
 
--- ─── Private state ──────────────────────────────────────────────────────────
+-- Private state.
 
 ---@type table<string, table>
-local views = {}                 -- id -> spec
+local views = {}
 ---@type string[]
-local order = {}                 -- global insertion order
----@type table<string, string[]>
-local order_by_pane = { left = {}, right = {} }
+local order = {}
 ---@type table<string, integer>
-local bufs = {}                  -- id -> bufnr
+local configured_view_to_split = {}
+---@type table[]|nil
+local split_config = nil
+---@type string[][]
+local order_by_split = {}
+---@type table<string, integer>
+local view_to_split = {}
+---@type table<string, integer>
+local bufs = {}
 ---@type table<string, table>
-local ctxs = {}                  -- id -> ctx
+local ctxs = {}
 ---@type table<string, boolean>
 local mounted = {}
 ---@type table<string, boolean>
 local dirty = {}
+---@type table<integer, string|nil>
+local active = {}
+---@type table<integer, string|nil>
+local last_active = {}
+---@type table<integer, integer|nil>
+local wins = {}
 
----@type table<string, string|nil>
-local active = { left = nil, right = nil }
----@type table<string, string|nil>
-local last_active = { left = nil, right = nil }
-
----@type table<string, integer|nil>
-local wins = { left = nil, right = nil }
-
-local panel_layout    = "single"           ---@type "single"|"split"
 local panel_placement = "bottom"
 local geometry = { height = nil, width = nil }
 local auto_open = false
 local session_subscribed = false
 
----@type { left: string|nil, right: string|nil }|nil
-local pending_panes_hint = nil
+-- Helpers.
 
--- ─── Internal helpers ───────────────────────────────────────────────────────
+---@param t string[]
+---@return string[]
+local function copy_list(t)
+  local out = {}
+  for i, v in ipairs(t) do out[i] = v end
+  return out
+end
 
 ---@param id any
+---@param fn string
 local function assert_known_view(id, fn)
   if type(id) ~= "string" or not views[id] then
     error(string.format("[nvim-dapper.panel.main] %s: unknown view id %q", fn, tostring(id)), 3)
   end
 end
 
----@param pane any
-local function assert_pane_name(pane, fn)
-  if pane ~= "left" and pane ~= "right" then
+---@param index any
+---@param fn string
+local function assert_split_index(index, fn)
+  if type(index) ~= "number" or index < 1 or index % 1 ~= 0 then
     error(string.format(
-      "[nvim-dapper.panel.main] %s: unknown pane %q (expected \"left\" or \"right\")",
-      fn, tostring(pane)), 3)
+      "[nvim-dapper.panel.main] %s: invalid split index %q (expected a positive integer)",
+      fn, tostring(index)), 3)
   end
 end
 
@@ -107,63 +89,132 @@ local function valid_win(w)
   return nil
 end
 
----@return integer|nil
-local function get_left_win()  return valid_win(wins.left)  end
----@return integer|nil
-local function get_right_win() return valid_win(wins.right) end
-
 ---@return boolean
 local function panel_open()
-  return get_left_win() ~= nil or get_right_win() ~= nil
+  for i, w in ipairs(wins) do
+    if valid_win(w) then
+      wins[i] = w
+      return true
+    end
+  end
+  return false
 end
 
----Determine which pane the currently-focused window belongs to.
----@return "left"|"right"|nil
-local function focused_pane()
+---@return integer|nil
+local function focused_split()
   local cur = api.nvim_get_current_win()
-  if cur == wins.left  and valid_win(cur) then return "left"  end
-  if cur == wins.right and valid_win(cur) then return "right" end
+  for i, w in ipairs(wins) do
+    if cur == w and valid_win(w) then return i end
+  end
   return nil
 end
 
----For accessors that need a deterministic pane when focus is outside both.
----@return "left"|"right"|nil
-local function focused_pane_or_default()
-  local fp = focused_pane()
-  if fp then return fp end
-  if get_left_win()  then return "left"  end
-  if get_right_win() then return "right" end
+---@return integer|nil
+local function focused_split_or_default()
+  local split = focused_split()
+  if split then return split end
+  for i, w in ipairs(wins) do
+    if valid_win(w) then return i end
+  end
   return nil
+end
+
+---@return string[][]
+local function configured_orders()
+  if not split_config then return { copy_list(order) } end
+  local out = {}
+  for i, spec in ipairs(split_config) do
+    out[i] = copy_list(spec.views)
+  end
+  return out
 end
 
 ---@param id string
----@return "left"|"right"|nil
-local function pane_of(id)
-  local spec = views[id]
-  if not spec then return nil end
-  if panel_layout == "split" then return spec.pane end
-  -- single layout: spec.pane recorded but logical pane is always "left"
-  return "left"
+---@param orders string[][]|nil
+---@return integer|nil
+local function find_split_for_view(id, orders)
+  if orders then
+    for i, list in ipairs(orders) do
+      for _, view_id in ipairs(list) do
+        if view_id == id then return i end
+      end
+    end
+    return nil
+  end
+  if split_config then return configured_view_to_split[id] end
+  return views[id] and 1 or nil
 end
 
--- ─── Winbar ─────────────────────────────────────────────────────────────────
+---@return string[][]
+local function resolve_split_orders()
+  local resolved = {}
+  view_to_split = {}
+
+  if not split_config then
+    resolved[1] = copy_list(order)
+    for _, id in ipairs(order) do view_to_split[id] = 1 end
+    return resolved
+  end
+
+  for i, spec in ipairs(split_config) do
+    resolved[i] = {}
+    for j, id in ipairs(spec.views) do
+      if not views[id] then
+        error(string.format("[nvim-dapper.panel.main] open: configured split view %q is not registered", id), 3)
+      end
+      resolved[i][j] = id
+      view_to_split[id] = i
+    end
+  end
+  return resolved
+end
+
+---@param split integer
+---@param id string|nil
+---@return boolean
+local function split_contains(split, id)
+  if not id or not order_by_split[split] then return false end
+  for _, view_id in ipairs(order_by_split[split]) do
+    if view_id == id then return true end
+  end
+  return false
+end
+
+---@param split integer
+---@param target_id string|nil
+---@return string
+local function initial_view_for_split(split, target_id)
+  if target_id and find_split_for_view(target_id, order_by_split) == split then
+    return target_id
+  end
+  if split_contains(split, last_active[split]) then
+    return last_active[split]
+  end
+  return order_by_split[split][1]
+end
+
+---@param placement string
+---@return "horizontal"|"vertical"
+local function orientation_for_placement(placement)
+  if placement == "right" then return "vertical" end
+  return "horizontal"
+end
+
+-- Winbar.
 
 local CLICK_HANDLER = "v:lua.require'nvim-dapper.panel.main'._winbar_click"
-
--- `minwid` from winbar clicks must be a small integer; we encode each
--- visible segment as a monotonic counter into `_click_table`, rebuilt on
--- every winbar render so cross-pane indices remain unambiguous.
 local _click_table = {}
 
-local function render_winbar(pane)
-  local list = (panel_layout == "split") and order_by_pane[pane] or order
+---@param split integer
+---@return string
+local function render_winbar(split)
+  local list = order_by_split[split] or {}
   if #list == 0 then return "" end
-  local act = active[pane]
   local parts = {}
   for _, id in ipairs(list) do
-    local group = (id == act) and HL_ACTIVE or HL_INACTIVE
+    local group = (id == active[split]) and HL_ACTIVE or HL_INACTIVE
     local idx = #_click_table + 1
-    _click_table[idx] = id
+    _click_table[idx] = { split = split, id = id }
     parts[#parts + 1] = string.format(
       "%%%d@%s@%%#%s# %s %%X",
       idx, CLICK_HANDLER, group, views[id].name
@@ -174,18 +225,14 @@ end
 
 local function update_winbar()
   _click_table = {}
-  if panel_layout == "split" then
-    local lw = get_left_win()
-    local rw = get_right_win()
-    if lw then vim.wo[lw].winbar = render_winbar("left")  end
-    if rw then vim.wo[rw].winbar = render_winbar("right") end
-  else
-    local lw = get_left_win()
-    if lw then vim.wo[lw].winbar = render_winbar("left") end
+  for split, win in ipairs(wins) do
+    if valid_win(win) then
+      vim.wo[win].winbar = render_winbar(split)
+    end
   end
 end
 
--- ─── Mount / unmount ────────────────────────────────────────────────────────
+-- Mount / unmount.
 
 ---@param id string
 local function mount_view(id)
@@ -194,7 +241,7 @@ local function mount_view(id)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "hide"
   vim.bo[buf].buflisted = false
-  vim.bo[buf].filetype  = "dapper-" .. id
+  vim.bo[buf].filetype = "dapper-" .. id
   bufs[id] = buf
   if spec.on_mount then spec.on_mount(buf, ctxs[id]) end
   spec.render(buf, ctxs[id])
@@ -215,67 +262,72 @@ local function unmount_view(id)
   bufs[id] = nil
   mounted[id] = nil
   dirty[id] = nil
-  if ctxs[id] then ctxs[id].win = nil end
+  if ctxs[id] then
+    ctxs[id].win = nil
+    ctxs[id].split_id = nil
+  end
 end
 
--- ─── Close helpers ──────────────────────────────────────────────────────────
+---@param id string
+---@param split integer
+---@param win integer|nil
+local function ensure_mounted_for_split(id, split, win)
+  local ctx = ctxs[id]
+  ctx.split_id = split
+  ctx.win = win
+  if not mounted[id] then
+    mount_view(id)
+  elseif dirty[id] then
+    views[id].render(bufs[id], ctx)
+    dirty[id] = nil
+  end
+end
 
----Fire on_blur for `pane`'s active view, then clear pane state.
----@param pane "left"|"right"
-local function blur_and_clear_pane(pane)
-  local id = active[pane]
+-- Cleanup.
+
+---@param split integer
+local function blur_and_clear_split(split)
+  local id = active[split]
   if id then
     local spec = views[id]
-    local ctx  = ctxs[id]
-    local buf  = bufs[id]
+    local ctx = ctxs[id]
+    local buf = bufs[id]
+    if ctx then
+      ctx.win = valid_win(wins[split])
+      ctx.split_id = split
+    end
     if spec and spec.on_blur and buf and api.nvim_buf_is_valid(buf) then
       pcall(spec.on_blur, buf, ctx)
     end
-    if ctx then ctx.win = nil end
-  end
-  wins[pane] = nil
-  active[pane] = nil
-end
-
----Run the in-panel cleanup half of close for ALL active panes. Does NOT
----call the placement adapter (caller decides which windows to close).
-local function in_panel_cleanup()
-  blur_and_clear_pane("left")
-  blur_and_clear_pane("right")
-end
-
--- ─── Initial-view resolution ────────────────────────────────────────────────
-
----@param pane "left"|"right"
----@param hint string|nil
----@param notified_unresolved table<string, true>  shared dedupe set
----@return string|nil id
-local function resolve_pane_initial(pane, hint, notified_unresolved)
-  local list = (panel_layout == "split") and order_by_pane[pane] or order
-  if hint then
-    local spec = views[hint]
-    if spec then
-      if panel_layout == "split" and spec.pane ~= pane then
-        error(string.format(
-          "[nvim-dapper.panel.main] open: configured panes id %q declares pane=%q but is configured for pane %q",
-          hint, tostring(spec.pane), pane), 0)
-      end
-      return hint
-    elseif not notified_unresolved[hint] then
-      notified_unresolved[hint] = true
-      vim.notify(
-        string.format("[nvim-dapper.panel.main] panes hint references unregistered view %q; falling back", hint),
-        vim.log.levels.WARN
-      )
+    if ctx then
+      ctx.win = nil
+      ctx.split_id = nil
     end
   end
-  if last_active[pane] and views[last_active[pane]] then
-    return last_active[pane]
-  end
-  return list[1]
+  active[split] = nil
+  wins[split] = nil
 end
 
--- ─── Public API: registration ───────────────────────────────────────────────
+local function in_panel_cleanup()
+  for i = 1, math.max(#wins, #active) do
+    blur_and_clear_split(i)
+  end
+end
+
+local function close_known_windows()
+  local to_close = {}
+  for i, w in ipairs(wins) do
+    if valid_win(w) then to_close[#to_close + 1] = w end
+    wins[i] = nil
+  end
+  for _, w in ipairs(to_close) do
+    if api.nvim_win_is_valid(w) then
+      pcall(api.nvim_win_close, w, true)
+    end
+  end
+end
+
+-- Public API: registration.
 
 ---@param spec table
 function M.register_view(spec)
@@ -299,70 +351,55 @@ function M.register_view(spec)
   if views[spec.id] then
     error(string.format("[nvim-dapper.panel.main] register_view: duplicate id %q", spec.id), 2)
   end
-  if spec.pane ~= nil and spec.pane ~= "left" and spec.pane ~= "right" then
-    error(string.format(
-      "[nvim-dapper.panel.main] register_view: invalid pane %q (expected \"left\" or \"right\")",
-      tostring(spec.pane)), 2)
-  end
-  if panel_layout == "split" and spec.pane == nil then
-    error(string.format(
-      "[nvim-dapper.panel.main] register_view: view %q is missing required `pane` field under layout = \"split\"",
-      spec.id), 2)
+  if spec.pane ~= nil or spec.split ~= nil then
+    error("[nvim-dapper.panel.main] register_view: split assignment belongs in panel.splits", 2)
   end
 
   views[spec.id] = spec
   order[#order + 1] = spec.id
-  if spec.pane then
-    table.insert(order_by_pane[spec.pane], spec.id)
-  end
   ctxs[spec.id] = {
-    panel   = M,
+    panel = M,
     view_id = spec.id,
-    win     = nil,
+    win = nil,
     session = get_session(),
-    pane    = spec.pane,
-    pane_id = (spec.pane == "right") and 2 or 1,
+    split_id = nil,
   }
 end
 
--- ─── Public API: state-read accessors ───────────────────────────────────────
+-- Public API: state-read accessors.
 
----@param pane "left"|"right"|nil
+---@param index integer|nil
 ---@return string[]
-function M.list_views(pane)
-  if pane == nil then
-    local out = {}
-    for i, id in ipairs(order) do out[i] = id end
-    return out
+function M.list_views(index)
+  if index == nil then return copy_list(order) end
+  assert_split_index(index, "list_views")
+  local orders = (#order_by_split > 0) and order_by_split or configured_orders()
+  if index > #orders then
+    error(string.format("[nvim-dapper.panel.main] list_views: invalid split index %d", index), 2)
   end
-  assert_pane_name(pane, "list_views")
-  local out = {}
-  for i, id in ipairs(order_by_pane[pane]) do out[i] = id end
-  return out
+  return copy_list(orders[index])
 end
 
----Return the active view id of the focused pane, falling back to left.
 ---@return string|nil
 function M.current_view()
   if not panel_open() then return nil end
-  local p = focused_pane_or_default()
-  if not p then return nil end
-  return active[p]
+  local split = focused_split_or_default()
+  return split and active[split] or nil
 end
 
----@param pane "left"|"right"
+---@param index integer
 ---@return string|nil
-function M.pane_view(pane)
-  assert_pane_name(pane, "pane_view")
+function M.split_view(index)
+  assert_split_index(index, "split_view")
   if not panel_open() then return nil end
-  return active[pane]
+  return active[index]
 end
 
----@param pane "left"|"right"
+---@param index integer
 ---@return integer|nil
-function M.pane_win(pane)
-  assert_pane_name(pane, "pane_win")
-  return valid_win(wins[pane])
+function M.split_win(index)
+  assert_split_index(index, "split_win")
+  return valid_win(wins[index])
 end
 
 ---@return boolean
@@ -373,12 +410,11 @@ end
 ---@return integer|nil
 function M.get_win()
   if not panel_open() then return nil end
-  local p = focused_pane_or_default()
-  if not p then return get_left_win() or get_right_win() end
-  return valid_win(wins[p]) or get_left_win() or get_right_win()
+  local split = focused_split_or_default()
+  return split and valid_win(wins[split]) or nil
 end
 
--- ─── Public API: switching ──────────────────────────────────────────────────
+-- Public API: switching.
 
 ---@param id string
 function M.show_view(id)
@@ -388,19 +424,26 @@ function M.show_view(id)
     return
   end
 
-  local target_pane = pane_of(id) or "left"
-  local prev_id = active[target_pane]
+  local target_split = find_split_for_view(id, order_by_split)
+  if not target_split then
+    error(string.format("[nvim-dapper.panel.main] show_view: view %q is not assigned to any configured split", id), 2)
+  end
+
+  local target_win = valid_win(wins[target_split])
+  if not target_win then return end
+
+  local prev_id = active[target_split]
   if id == prev_id then
-    -- still focus the target pane (so cross-pane show_view is reliable)
-    local w = valid_win(wins[target_pane])
-    if w then api.nvim_set_current_win(w) end
+    api.nvim_set_current_win(target_win)
     return
   end
 
   if prev_id then
     local prev_spec = views[prev_id]
-    local prev_ctx  = ctxs[prev_id]
-    local prev_buf  = bufs[prev_id]
+    local prev_ctx = ctxs[prev_id]
+    local prev_buf = bufs[prev_id]
+    prev_ctx.win = target_win
+    prev_ctx.split_id = target_split
     if prev_spec.on_blur and prev_buf and api.nvim_buf_is_valid(prev_buf) then
       local ok, err = pcall(prev_spec.on_blur, prev_buf, prev_ctx)
       if not ok then
@@ -411,22 +454,14 @@ function M.show_view(id)
       end
     end
     prev_ctx.win = nil
+    prev_ctx.split_id = nil
   end
 
-  if not mounted[id] then
-    mount_view(id)
-  elseif dirty[id] then
-    views[id].render(bufs[id], ctxs[id])
-    dirty[id] = nil
-  end
-
-  local target_win = valid_win(wins[target_pane])
-  if not target_win then return end  -- pane not open; should not happen here
+  ensure_mounted_for_split(id, target_split, target_win)
   api.nvim_set_current_win(target_win)
-  ctxs[id].win = target_win
   api.nvim_win_set_buf(target_win, bufs[id])
-  active[target_pane] = id
-  last_active[target_pane] = id
+  active[target_split] = id
+  last_active[target_split] = id
   update_winbar()
   local spec = views[id]
   if spec.on_focus then spec.on_focus(bufs[id], ctxs[id]) end
@@ -440,27 +475,20 @@ function M.cycle_view(direction)
       type(direction) == "string" and string.format("%q", direction) or tostring(direction)
     ), 2)
   end
-
-  local list, pane
-  if panel_layout == "split" then
-    pane = focused_pane()
-    if not pane then return end  -- no-op when cursor is outside both panes
-    list = order_by_pane[pane]
-  else
-    pane = "left"
-    list = order
-  end
+  if not panel_open() then return end
+  local split = focused_split()
+  if not split then return end
+  local list = order_by_split[split] or {}
   if #list <= 1 then return end
 
-  local cur = active[pane]
-  local cur_idx = nil
-  if cur then
-    for i, id in ipairs(list) do
-      if id == cur then cur_idx = i; break end
+  local cur = active[split]
+  local cur_idx = 1
+  for i, id in ipairs(list) do
+    if id == cur then
+      cur_idx = i
+      break
     end
   end
-  cur_idx = cur_idx or 1
-
   local next_idx
   if direction == "next" then
     next_idx = (cur_idx % #list) + 1
@@ -470,13 +498,12 @@ function M.cycle_view(direction)
   M.show_view(list[next_idx])
 end
 
----Request the panel to re-render `view_id`.
 ---@param view_id string
 function M.request_redraw(view_id)
   assert_known_view(view_id, "request_redraw")
   if not mounted[view_id] then return end
-  local pane = pane_of(view_id) or "left"
-  if view_id == active[pane] then
+  local split = view_to_split[view_id] or find_split_for_view(view_id, order_by_split)
+  if split and active[split] == view_id then
     views[view_id].render(bufs[view_id], ctxs[view_id])
     dirty[view_id] = nil
   else
@@ -484,120 +511,93 @@ function M.request_redraw(view_id)
   end
 end
 
--- ─── Public API: open / close ───────────────────────────────────────────────
+-- Public API: open / close.
 
 ---@param target_id string|nil
 function M.open(target_id)
+  if target_id ~= nil then assert_known_view(target_id, "open") end
   if panel_open() then
-    local p = focused_pane_or_default()
-    if p and valid_win(wins[p]) then
-      api.nvim_set_current_win(wins[p])
+    local split = focused_split_or_default()
+    if split and valid_win(wins[split]) then
+      api.nvim_set_current_win(wins[split])
     end
     return
   end
   if #order == 0 then
     error(
-      "[nvim-dapper.panel.main] cannot open main panel — no views registered. " ..
+      "[nvim-dapper.panel.main] cannot open main panel - no views registered. " ..
       "Call panel.register_view(...) first.",
       2
     )
   end
 
-  if panel_layout == "split" then
-    -- Both panes must have ≥ 1 registered view.
-    for _, pane in ipairs(PANES) do
-      if #order_by_pane[pane] == 0 then
-        error(string.format(
-          "[nvim-dapper.panel.main] cannot open main panel — pane %q has zero registered views",
-          pane), 2)
+  order_by_split = resolve_split_orders()
+  for i, list in ipairs(order_by_split) do
+    if #list == 0 then
+      error(string.format("[nvim-dapper.panel.main] open: split %d has zero registered views", i), 2)
+    end
+  end
+
+  local target_split = target_id and find_split_for_view(target_id, order_by_split) or nil
+  if target_id and not target_split then
+    error(string.format("[nvim-dapper.panel.main] open: view %q is not assigned to any configured split", target_id), 2)
+  end
+
+  local initial_ids = {}
+  for split = 1, #order_by_split do
+    initial_ids[split] = initial_view_for_split(split, target_id)
+  end
+
+  for split, id in ipairs(initial_ids) do
+    ensure_mounted_for_split(id, split, nil)
+  end
+
+  local adapter = placement_adapters.get(panel_placement)
+  local first_win = adapter.open(bufs[initial_ids[1]], geometry)
+  local buffers = {}
+  for i, id in ipairs(initial_ids) do buffers[i] = bufs[id] end
+
+  local ok, created_or_err = pcall(split_layout.create, first_win, buffers,
+    split_config or { {} }, orientation_for_placement(panel_placement))
+  if not ok then
+    if api.nvim_win_is_valid(first_win) then
+      pcall(api.nvim_win_close, first_win, true)
+    end
+    wins = {}
+    active = {}
+    for _, id in ipairs(initial_ids) do
+      if ctxs[id] then
+        ctxs[id].win = nil
+        ctxs[id].split_id = nil
       end
     end
+    error(created_or_err, 2)
+  end
 
-    local notified = {}
-    -- target_id, if given, seeds its owning pane.
-    local seed_left  = pending_panes_hint and pending_panes_hint.left  or nil
-    local seed_right = pending_panes_hint and pending_panes_hint.right or nil
-    if target_id and views[target_id] then
-      local tp = pane_of(target_id)
-      if tp == "left"  then seed_left  = target_id end
-      if tp == "right" then seed_right = target_id end
-    end
+  wins = created_or_err
+  for split, id in ipairs(initial_ids) do
+    local win = wins[split]
+    api.nvim_win_set_buf(win, bufs[id])
+    ctxs[id].win = win
+    ctxs[id].split_id = split
+    active[split] = id
+    last_active[split] = id
+  end
+  update_winbar()
+  api.nvim_set_current_win(wins[target_split or 1])
 
-    local left_id  = resolve_pane_initial("left",  seed_left,  notified)
-    local right_id = resolve_pane_initial("right", seed_right, notified)
-
-    -- Clear panes hint after first resolution
-    pending_panes_hint = nil
-
-    if not left_id or not right_id then
-      error("[nvim-dapper.panel.main] open: failed to resolve initial views for split layout", 2)
-    end
-
-    -- Mount both panes' initial views BEFORE creating windows.
-    for _, id in ipairs({ left_id, right_id }) do
-      if not mounted[id] then mount_view(id)
-      elseif dirty[id] then views[id].render(bufs[id], ctxs[id]); dirty[id] = nil end
-    end
-
-    local adapter = placement_adapters.get(panel_placement)
-    local left_win = adapter.open(bufs[left_id], geometry)
-    wins.left = left_win
-    ctxs[left_id].win = left_win
-    active.left = left_id
-    last_active.left = left_id
-
-    local right_win = split_layout.split(left_win, bufs[right_id])
-    wins.right = right_win
-    ctxs[right_id].win = right_win
-    active.right = right_id
-    last_active.right = right_id
-
-    update_winbar()
-
-    -- Focus left pane by default.
-    api.nvim_set_current_win(left_win)
-    if views[left_id].on_focus then
-      views[left_id].on_focus(bufs[left_id], ctxs[left_id])
-    end
-  else
-    -- Single layout (legacy path).
-    local notified = {}
-    local hint = pending_panes_hint and pending_panes_hint.left or nil
-    pending_panes_hint = nil
-    local id = (target_id and views[target_id]) and target_id
-            or resolve_pane_initial("left", hint, notified)
-            or order[1]
-    if not id then
-      error("[nvim-dapper.panel.main] open: no view resolvable for single layout", 2)
-    end
-
-    if not mounted[id] then mount_view(id)
-    elseif dirty[id] then views[id].render(bufs[id], ctxs[id]); dirty[id] = nil end
-
-    local adapter = placement_adapters.get(panel_placement)
-    local w = adapter.open(bufs[id], geometry)
-    wins.left = w
-    ctxs[id].win = w
-    active.left = id
-    last_active.left = id
-    update_winbar()
+  for split, id in ipairs(initial_ids) do
     local spec = views[id]
-    if spec.on_focus then spec.on_focus(bufs[id], ctxs[id]) end
+    if spec.on_focus then
+      spec.on_focus(bufs[id], ctxs[id])
+    end
   end
 end
 
 function M.close()
   if not panel_open() then return end
-  local placement = placement_adapters.get(panel_placement)
-  local left_win  = get_left_win()
-  local right_win = get_right_win()
   in_panel_cleanup()
-  if left_win  and api.nvim_win_is_valid(left_win)  then placement.close(left_win)  end
-  if right_win and api.nvim_win_is_valid(right_win) then
-    if api.nvim_win_is_valid(right_win) then
-      api.nvim_win_close(right_win, true)
-    end
-  end
+  close_known_windows()
 end
 
 function M.toggle()
@@ -610,16 +610,17 @@ end
 
 ---@param minwid integer
 function M._winbar_click(minwid, _clicks, _button, _mods)
-  local id = _click_table[minwid]
-  if id then M.show_view(id) end
+  local entry = _click_table[minwid]
+  if entry and entry.id then
+    M.show_view(entry.id)
+  end
 end
 
--- ─── Session-event handler ──────────────────────────────────────────────────
+-- Session-event handler.
 
 ---@param event table
 local function on_session_event(event)
-  local snapshot = {}
-  for i, id in ipairs(order) do snapshot[i] = id end
+  local snapshot = copy_list(order)
   for _, id in ipairs(snapshot) do
     local spec = views[id]
     if spec and mounted[id] and spec.on_session_event then
@@ -644,7 +645,7 @@ local function on_session_event(event)
   end
 end
 
--- ─── Static setup ───────────────────────────────────────────────────────────
+-- Static setup.
 
 local function setup_static()
   local group = api.nvim_create_augroup(AUGROUP_NAME, { clear = true })
@@ -673,21 +674,24 @@ local function setup_static()
     callback = function(ev)
       local closed = tonumber(ev.match)
       if not closed then return end
-      local was_left  = (closed == wins.left)
-      local was_right = (closed == wins.right)
-      if not was_left and not was_right then return end
 
-      if panel_layout == "split" and (was_left or was_right) then
-        -- Close-as-unit: close the surviving pane in the same tick and fire
-        -- on_blur on both panes' active views.
-        local other_win = was_left and get_right_win() or get_left_win()
-        in_panel_cleanup()
-        if other_win and api.nvim_win_is_valid(other_win) then
-          pcall(api.nvim_win_close, other_win, true)
+      local matched = false
+      local survivors = {}
+      for i, w in ipairs(wins) do
+        if w == closed then
+          matched = true
+        elseif valid_win(w) then
+          survivors[#survivors + 1] = w
         end
-      else
-        -- Single layout: fire on_blur for left pane only.
-        blur_and_clear_pane("left")
+        wins[i] = nil
+      end
+      if not matched then return end
+
+      in_panel_cleanup()
+      for _, w in ipairs(survivors) do
+        if api.nvim_win_is_valid(w) then
+          pcall(api.nvim_win_close, w, true)
+        end
       end
     end,
   })
@@ -696,14 +700,109 @@ local function setup_static()
   vim.cmd("hi default link " .. HL_INACTIVE .. " Comment")
 end
 
--- ─── Options validation ─────────────────────────────────────────────────────
+-- Options validation.
 
 local ALLOWED_PLACEMENTS = { bottom = true, right = true, float = true }
-local ALLOWED_LAYOUTS    = { single = true, split  = true }
+local SPLIT_KEYS = { view = true, views = true, size = true }
+
+---@param size any
+local function validate_split_size(size)
+  if size == nil then return end
+  if type(size) == "number" then
+    if size <= 0 or size % 1 ~= 0 then
+      error(
+        "[nvim-dapper.panel.main] setup: split size numbers must be positive integers; proportional sizes must use percent strings",
+        3
+      )
+    end
+    return
+  end
+  if type(size) == "string" then
+    local pct = tonumber(size:match("^(%d+)%%$"))
+    if pct and pct > 0 then return end
+  end
+  error(
+    "[nvim-dapper.panel.main] setup: split size must be a positive integer cell count or positive percent string",
+    3
+  )
+end
+
+---@param splits any
+---@return table[]|nil
+local function normalize_splits(splits)
+  if splits == nil then
+    configured_view_to_split = {}
+    return nil
+  end
+  if type(splits) ~= "table" or #splits == 0 then
+    error("[nvim-dapper.panel.main] setup: splits must be a non-empty list", 3)
+  end
+
+  local normalized = {}
+  local seen = {}
+  configured_view_to_split = {}
+
+  for i, split in ipairs(splits) do
+    if type(split) ~= "table" then
+      error(string.format("[nvim-dapper.panel.main] setup: splits[%d] must be a table", i), 3)
+    end
+    for key, _ in pairs(split) do
+      if not SPLIT_KEYS[key] then
+        error(string.format("[nvim-dapper.panel.main] setup: splits[%d] has unknown key %q", i, tostring(key)), 3)
+      end
+    end
+
+    local has_view = split.view ~= nil
+    local has_views = split.views ~= nil
+    if has_view == has_views then
+      error(string.format(
+        "[nvim-dapper.panel.main] setup: splits[%d] must contain exactly one of `view` or `views`",
+        i), 3)
+    end
+
+    local list = {}
+    if has_view then
+      if type(split.view) ~= "string" or split.view == "" then
+        error(string.format("[nvim-dapper.panel.main] setup: splits[%d].view must be a non-empty string", i), 3)
+      end
+      list[1] = split.view
+    else
+      if type(split.views) ~= "table" or #split.views == 0 then
+        error(string.format("[nvim-dapper.panel.main] setup: splits[%d].views must be a non-empty list", i), 3)
+      end
+      for j, id in ipairs(split.views) do
+        if type(id) ~= "string" or id == "" then
+          error(string.format("[nvim-dapper.panel.main] setup: splits[%d].views[%d] must be a non-empty string", i, j), 3)
+        end
+        list[j] = id
+      end
+    end
+
+    for _, id in ipairs(list) do
+      if seen[id] then
+        error(string.format("[nvim-dapper.panel.main] setup: duplicate configured view id %q", id), 3)
+      end
+      seen[id] = true
+      configured_view_to_split[id] = i
+    end
+
+    validate_split_size(split.size)
+    normalized[i] = { views = list, size = split.size }
+  end
+
+  return normalized
+end
 
 ---@param opts table|nil
 function M.setup(opts)
   opts = opts or {}
+
+  if opts.layout ~= nil then
+    error("[nvim-dapper.panel.main] setup: `layout` is no longer supported; use `splits` instead", 2)
+  end
+  if opts.panes ~= nil then
+    error("[nvim-dapper.panel.main] setup: `panes` is no longer supported; use `splits` instead", 2)
+  end
 
   local placement = opts.placement or "bottom"
   if not ALLOWED_PLACEMENTS[placement] then
@@ -712,56 +811,14 @@ function M.setup(opts)
       tostring(placement)), 2)
   end
 
-  local layout = opts.layout or "single"
-  if not ALLOWED_LAYOUTS[layout] then
-    error(string.format(
-      "[nvim-dapper.panel.main] setup: unsupported layout %q (allowed: 'single', 'split')",
-      tostring(layout)), 2)
-  end
-
   placement_adapters.validate_geometry(placement, opts.height, opts.width)
 
   panel_placement = placement
-  panel_layout    = layout
   geometry = { height = opts.height, width = opts.width }
   auto_open = opts.auto_open == true
-
-  -- panes validation (deferred id resolution per spec).
-  if opts.panes == nil then
-    pending_panes_hint = nil
-  else
-    if type(opts.panes) ~= "table" then
-      error("[nvim-dapper.panel.main] setup: panes must be a list of 1-2 entries", 2)
-    end
-    local n = #opts.panes
-    if n < 1 or n > 2 then
-      error(string.format(
-        "[nvim-dapper.panel.main] setup: panes must have 1 or 2 entries (got %d)", n), 2)
-    end
-    if n == 2 and layout ~= "split" then
-      error(
-        "[nvim-dapper.panel.main] setup: two-entry `panes` requires layout = \"split\"",
-        2
-      )
-    end
-    if n == 1 and layout == "split" then
-      error(
-        "[nvim-dapper.panel.main] setup: single-entry `panes` is incompatible with layout = \"split\"",
-        2
-      )
-    end
-    for i, entry in ipairs(opts.panes) do
-      if type(entry) ~= "table" or #entry ~= 1 or type(entry[1]) ~= "string" then
-        error(string.format(
-          "[nvim-dapper.panel.main] setup: panes[%d] must contain exactly one view id string", i), 2)
-      end
-    end
-    if n == 1 then
-      pending_panes_hint = { left = opts.panes[1][1] }
-    else
-      pending_panes_hint = { left = opts.panes[1][1], right = opts.panes[2][1] }
-    end
-  end
+  split_config = normalize_splits(opts.splits)
+  order_by_split = {}
+  view_to_split = {}
 
   setup_static()
 
@@ -772,51 +829,41 @@ function M.setup(opts)
   session_subscribed = true
 end
 
--- ─── Test reset hook ────────────────────────────────────────────────────────
+-- Test reset hook.
 
----PRIVATE. Test-only.
 function M._reset()
-  -- 1. Close panel windows.
-  local lw = get_left_win()
-  local rw = get_right_win()
-  if lw then pcall(api.nvim_win_close, lw, true) end
-  if rw then pcall(api.nvim_win_close, rw, true) end
-  wins.left, wins.right = nil, nil
+  close_known_windows()
 
-  -- 2. Unmount every mounted view.
   for _, id in ipairs(order) do
     if mounted[id] then unmount_view(id) end
   end
 
-  -- 3. Unsubscribe.
   if session_subscribed then
     get_session().unsubscribe(SUBSCRIBER_ID)
     session_subscribed = false
   end
 
-  -- 4. Clear state.
   views = {}
   order = {}
-  order_by_pane = { left = {}, right = {} }
+  configured_view_to_split = {}
+  split_config = nil
+  order_by_split = {}
+  view_to_split = {}
   bufs = {}
   ctxs = {}
   mounted = {}
   dirty = {}
-  active = { left = nil, right = nil }
-  last_active = { left = nil, right = nil }
-  pending_panes_hint = nil
+  active = {}
+  last_active = {}
+  wins = {}
   panel_placement = "bottom"
-  panel_layout = "single"
   geometry = { height = nil, width = nil }
   auto_open = false
 
   setup_static()
 end
 
--- Test-only: read access to internal ctxs.
 function M._ctxs() return ctxs end
-
--- ─── Module initialisation ──────────────────────────────────────────────────
 
 setup_static()
 

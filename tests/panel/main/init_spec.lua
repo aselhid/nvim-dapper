@@ -552,23 +552,23 @@ describe("panel.main", function()
     assert.equals("b", panel.current_view())
   end)
 
-  it("12.9.7 auto-open honours panes hint", function()
-    panel._reset(); panel.setup({ panes = { { "X" } }, auto_open = true })
+  it("12.9.7 auto-open honours configured split view", function()
+    panel._reset(); panel.setup({ splits = { { view = "X" } }, auto_open = true })
     panel.register_view(make_spec("X", "Xname"))
     H.start_session("s1"); H.init_session("s1")
     assert.is_true(panel.is_open())
     assert.equals("X", panel.current_view())
   end)
 
-  -- ── 12.10 Multi-pane validation ────────────────────────────────────────
+  -- ── 12.10 Split config validation ──────────────────────────────────────
 
-  it("12.10.1 panes = nil succeeds", function()
+  it("12.10.1 splits = nil succeeds", function()
     panel._reset()
-    assert.has_no.errors(function() panel.setup({ panes = nil }) end)
+    assert.has_no.errors(function() panel.setup({ splits = nil }) end)
   end)
 
-  it("12.10.2 single-pane hint resolved at first open without warning", function()
-    panel._reset(); panel.setup({ panes = { { "v" } } })
+  it("12.10.2 view shorthand resolves at first open without warning", function()
+    panel._reset(); panel.setup({ splits = { { view = "v" } } })
     panel.register_view(make_spec("v"))
     local notified
     local orig = vim.notify
@@ -579,31 +579,25 @@ describe("panel.main", function()
     assert.is_nil(notified)
   end)
 
-  it("12.10.3 multiple panes are rejected", function()
+  it("12.10.3 legacy panes are rejected", function()
     panel._reset()
     assert.has_error(function() panel.setup({ panes = { { "a" }, { "b" } } }) end)
   end)
 
-  it("12.10.4 multiple views in one pane are rejected", function()
+  it("12.10.4 legacy layout is rejected", function()
     panel._reset()
-    assert.has_error(function() panel.setup({ panes = { { "a", "b" } } }) end)
+    assert.has_error(function() panel.setup({ layout = "split" }) end)
   end)
 
-  it("12.10.5 unresolved panes hint falls back with one warning", function()
-    panel._reset(); panel.setup({ panes = { { "missing" } } })
+  it("12.10.5 unresolved split view raises at open without fallback", function()
+    panel._reset(); panel.setup({ splits = { { view = "missing" } } })
     panel.register_view(make_spec("a"))
-    local notifies = {}
-    local orig = vim.notify
-    vim.notify = function(msg, lvl) notifies[#notifies + 1] = { msg = msg, lvl = lvl } end
-    panel.open()
-    vim.notify = orig
-    assert.equals("a", panel.current_view())
-    assert.equals(1, #notifies)
-    assert.is_truthy(notifies[1].msg:find("missing"))
+    assert.has_error(function() panel.open() end)
+    assert.is_false(panel.is_open())
   end)
 
-  it("12.10.6 panes hint survives a failed zero-views open", function()
-    panel._reset(); panel.setup({ panes = { { "v" } } })
+  it("12.10.6 split config survives a failed zero-views open", function()
+    panel._reset(); panel.setup({ splits = { { view = "v" } } })
     assert.has_error(function() panel.open() end)
     panel.register_view(make_spec("v"))
     local notified
