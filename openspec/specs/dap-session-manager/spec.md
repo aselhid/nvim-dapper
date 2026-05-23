@@ -815,9 +815,10 @@ for `after.set*Breakpoints` observation (see the
 
 ### Requirement: Request-response listeners use the `(session, err, body, request_args)` shape
 
-`dap.listeners.after.<request>` is invoked by nvim-dap with the
-signature `function(session, err, body, request_args)` for every
-command listener. This is distinct from event listeners
+`dap.listeners.after.<request>` SHALL be treated as invoked by
+nvim-dap with the signature
+`function(session, err, body, request_args)` for every command
+listener. This is distinct from event listeners
 (`after.event_*`), which use `function(session, body)`. The session
 manager MUST install request-response listeners with the four-positional
 signature, and MUST early-return on non-nil `err` with a
@@ -867,4 +868,3 @@ in response.
 - **THEN** the listener accepts both positionals and dispatches the
   `stopped` event as before; no `err` parameter is read or expected
   for event listeners.
-
