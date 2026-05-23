@@ -38,9 +38,9 @@ function M.setup(opts)
 
   require("nvim-dapper.panel.main").setup(opts.panel or {})
   require("nvim-dapper.views.variables").setup(opts.variables or {})
-  require("nvim-dapper.views.breakpoints").setup(opts.breakpoints or {})
   require("nvim-dapper.views.stack").setup(opts.stack or {})
   require("nvim-dapper.views.watches").setup(opts.watches or {})
+  require("nvim-dapper.views.breakpoints").setup(opts.breakpoints or {})
   require("nvim-dapper.views.console").setup(opts.console or {})
   require("nvim-dapper.views.inline_values").setup(opts.inline_values or {})
 
