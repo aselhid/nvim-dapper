@@ -128,6 +128,25 @@ require("nvim-dapper").setup({
 })
 ```
 
+Recommended with panel-focused stepping:
+
+```lua
+require("nvim-dapper").setup({
+  stopped_frame_source_targeting = true,
+  keymaps = { global = { enabled = true } },
+})
+```
+
+`continue`, `step_over`, `step_into`, and `step_out` remain thin calls to
+`nvim-dap`. The protection comes from Dapper's opt-in managed
+`dap.defaults.fallback.switchbuf` function. It reuses an eligible editing
+window for stopped source, including unopened source buffers, and opens a split
+only when no editing window is available.
+
+Plain `setup({})` does not change `dap.defaults.fallback.switchbuf`, so
+custom `nvim-dap` switchbuf strings or functions are preserved unless you
+explicitly enable `stopped_frame_source_targeting`.
+
 ---
 
 ## Customising view-local keymaps

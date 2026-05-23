@@ -95,6 +95,22 @@ require("nvim-dapper").setup({
 })
 ```
 
+When using Dapper panels with step/continue commands, enable Dapper's
+stopped-frame source targeting so `nvim-dap` opens the stopped source in
+an editing window instead of replacing the focused panel buffer:
+
+```lua
+require("nvim-dapper").setup({
+  stopped_frame_source_targeting = true,
+  keymaps = { global = { enabled = true } },
+})
+```
+
+This option installs Dapper's managed `nvim-dap` `switchbuf` function. It
+reuses an eligible editing window for stopped source, including unopened source
+buffers, and opens a split only when no editing window is available. Plain
+`setup({})` leaves any existing `nvim-dap` `switchbuf` value intact.
+
 See [`docs/keymaps.md`](docs/keymaps.md) for the full default table,
 override grammar, and the `require("nvim-dapper.keymaps").actions()`
 facade for building your own bindings.

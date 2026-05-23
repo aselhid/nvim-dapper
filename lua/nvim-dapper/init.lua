@@ -13,6 +13,7 @@
 ---   watches     = { keymaps = ..., ... },
 ---   console     = { keymaps = ..., ... },
 ---   inline_values = { enabled = true, max_vars = 50, max_lines = 10000 },
+---   stopped_frame_source_targeting = false,         -- opt in to Dapper switchbuf
 ---   keymaps     = {                                 -- new keymap layer
 ---     global = {
 ---       enabled   = false,                          -- opt-in only
@@ -43,6 +44,10 @@ function M.setup(opts)
   require("nvim-dapper.views.breakpoints").setup(opts.breakpoints or {})
   require("nvim-dapper.views.console").setup(opts.console or {})
   require("nvim-dapper.views.inline_values").setup(opts.inline_values or {})
+
+  require("nvim-dapper.stopped_source_targeting").setup({
+    enabled = opts.stopped_frame_source_targeting == true,
+  })
 
   -- Opt-in global debugger keymap layer. A no-op unless
   -- `opts.keymaps.global.enabled == true`. Safe to call on every setup —

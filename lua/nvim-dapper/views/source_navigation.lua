@@ -58,4 +58,18 @@ function M.open_source(target, panel_win, path, line, column)
   pcall(api.nvim_win_set_cursor, target, { line or 1, math.max(0, (column or 1) - 1) })
 end
 
+function M.open_buffer(target, panel_win, bufnr, line, column)
+  if target ~= nil then
+    api.nvim_set_current_win(target)
+  else
+    if panel_win and api.nvim_win_is_valid(panel_win) then
+      api.nvim_set_current_win(panel_win)
+    end
+    vim.cmd("keepalt leftabove split")
+    target = api.nvim_get_current_win()
+  end
+  api.nvim_win_set_buf(target, bufnr)
+  pcall(api.nvim_win_set_cursor, target, { line or 1, math.max(0, (column or 1) - 1) })
+end
+
 return M

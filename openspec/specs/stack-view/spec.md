@@ -529,10 +529,12 @@ executable logic; each consuming view implements the bookkeeping
 itself per that contract.) On
 `jump-to-source` over a frame row, the view opens the frame's
 source location (`StackFrame.source.path`, `StackFrame.line`,
-optional `StackFrame.column`) in the validated candidate window,
-falling back to the first non-panel window in the tabpage, then to
-a new horizontal split above the panel if no non-panel window
-exists.
+optional `StackFrame.column`) in the validated editing source
+window candidate, falling back to the first eligible editing
+source window in the tabpage, then to a new horizontal split above
+the panel if no eligible editing source window exists. Dapper-owned
+panel/view windows, including the console view, MUST NOT be
+selected as jump targets.
 
 If the row at the cursor exposes no source location (e.g. an
 asynchronous-boundary virtual frame, an error row, a load-more
@@ -547,11 +549,19 @@ buffer.
 - **THEN** the cursor moves to W
 - **AND** W displays a buffer at the frame's source location
 
-#### Scenario: Stored candidate gone, fallback to first non-panel window
+#### Scenario: Stored candidate gone, fallback to first eligible editing source window
 - **WHEN** the stored source window has been closed since the user
   entered the panel
-- **AND** at least one other non-panel window exists in the tabpage
+- **AND** at least one other eligible editing source window exists in the tabpage
 - **THEN** `jump-to-source` targets that window
+
+#### Scenario: Console window is not a fallback jump target
+- **WHEN** the stored source window has been closed since the user
+  entered the panel
+- **AND** the current tabpage contains a console view window before an editing
+  source window in window order
+- **THEN** `jump-to-source` targets the editing source window
+- **AND** the console view window remains on the console buffer
 
 #### Scenario: No source location notifies and no-ops
 - **WHEN** the cursor is on a row whose node has no source location
