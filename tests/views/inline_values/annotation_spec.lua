@@ -29,6 +29,27 @@ local function get_marks(buf)
   return vim.api.nvim_buf_get_extmarks(buf, ns_id, 0, -1, { details = true })
 end
 
+local function norm_path(path)
+  return vim.fn.resolve(vim.fn.fnamemodify(path, ":p"))
+end
+
+local function listed_bufs_named(path)
+  local want = norm_path(path)
+  local out = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf) then
+      local ok, listed = pcall(vim.api.nvim_get_option_value, "buflisted", { buf = buf })
+      if ok and listed then
+        local name = vim.api.nvim_buf_get_name(buf)
+        if name ~= "" and norm_path(name) == want then
+          out[#out + 1] = buf
+        end
+      end
+    end
+  end
+  return out
+end
+
 -- Standard stub responses for a simple stopped scenario.
 local function respond_stopped(buf_path, frame_id, thread_id, variables)
   -- stackTrace
@@ -233,6 +254,165 @@ describe("inline-values annotation on stopped (§5)", function()
     if concat_buf and vim.api.nvim_buf_is_valid(concat_buf) then
       vim.api.nvim_buf_delete(concat_buf, { force = true })
     end
+  end)
+
+  it("5.8 anchors same-file callee annotations near the stopped frame line", function()
+    local call_chain_buf = make_buf("/tmp/iv_call_chain.lua", {
+      "local function funB(x)",
+      "  return funC(x)",
+      "end",
+      "",
+      "local function funC(x)",
+      "  local value = x + 1",
+      "  return value",
+      "end",
+    })
+
+    H.stop_at("s1", 1, 42)
+    vim.wait(50, function() return dap_stub.count("stackTrace") > 0 end, 5)
+
+    assert.equals(1, dap_stub.count("stackTrace"))
+    dap_stub.respond_pending("stackTrace", {
+      stackFrames = { { id = 42, source = { path = "/tmp/iv_call_chain.lua" }, line = 6 } },
+    })
+    dap_stub.respond_pending("scopes", {
+      scopes = { { name = "Locals", variablesReference = 100, expensive = false } },
+    })
+    dap_stub.respond_pending("variables", {
+      variables = { { name = "x", value = "42", type = "number" } },
+    })
+
+    local ns_id = require("nvim-dapper.extmark_pool").concern("inline-values").id
+    local marks = vim.api.nvim_buf_get_extmarks(call_chain_buf, ns_id, 0, -1, { details = true })
+
+    assert.equals(1, #marks, "x should be annotated once")
+    assert.equals(5, marks[1][2],
+      "x should be annotated in funC near the stopped frame line, not the earlier funB")
+
+    local text = table.concat(vim.tbl_map(function(c) return c[1] end, marks[1][4].virt_text))
+    assert.is_truthy(text:find("x"), "virt_text should contain variable name 'x'")
+    assert.is_truthy(text:find("42"), "virt_text should contain value '42'")
+
+    if call_chain_buf and vim.api.nvim_buf_is_valid(call_chain_buf) then
+      vim.api.nvim_buf_delete(call_chain_buf, { force = true })
+    end
+  end)
+end)
+
+describe("inline-values deferred source-buffer annotation", function()
+  local view
+  local bufs
+
+  before_each(function()
+    fresh()
+    H.start_session("s1")
+    H.init_session("s1")
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.inline_values")
+    view.setup({})
+    bufs = {}
+  end)
+
+  after_each(function()
+    if view then pcall(view._reset) end
+    for _, buf in ipairs(bufs or {}) do
+      if vim.api.nvim_buf_is_valid(buf) then
+        vim.api.nvim_buf_delete(buf, { force = true })
+      end
+    end
+    dap_stub.uninstall()
+    H.teardown()
+  end)
+
+  local function make_late_buf(path, lines)
+    local buf = make_buf(path, lines)
+    bufs[#bufs + 1] = buf
+    vim.api.nvim_exec_autocmds("BufReadPost", { buffer = buf, modeline = false })
+    vim.api.nvim_exec_autocmds("BufWinEnter", { buffer = buf, modeline = false })
+    vim.api.nvim_exec_autocmds("BufEnter", { buffer = buf, modeline = false })
+    return buf
+  end
+
+  it("annotates a matching listed source buffer loaded after stopped without creating it first", function()
+    local path = "/tmp/iv_late_source.lua"
+
+    H.stop_at("s1", 1, 42)
+    vim.wait(50, function() return dap_stub.count("stackTrace") > 0 end, 5)
+    dap_stub.respond_pending("stackTrace", {
+      stackFrames = { { id = 42, source = { path = path }, line = 1 } },
+    })
+
+    assert.equals(0, #listed_bufs_named(path),
+      "inline values must not create or list the missing stopped source buffer")
+    assert.equals(0, dap_stub.count("scopes"),
+      "missing source buffers must not trigger scopes until the buffer exists")
+
+    local late_buf = make_late_buf(path, {
+      "local x = 42",
+    })
+
+    vim.wait(50, function() return dap_stub.count("stackTrace") >= 2 end, 5)
+    assert.equals(2, dap_stub.count("stackTrace"),
+      "late buffer availability should re-run the annotation pipeline once")
+    dap_stub.respond_pending("stackTrace", {
+      stackFrames = { { id = 42, source = { path = path }, line = 1 } },
+    })
+    dap_stub.respond_pending("scopes", {
+      scopes = { { name = "Locals", variablesReference = 100, expensive = false } },
+    })
+    dap_stub.respond_pending("variables", {
+      variables = { { name = "x", value = "42", type = "number" } },
+    })
+
+    local marks = get_marks(late_buf)
+    assert.equals(1, #marks, "late source buffer should receive inline-value extmarks")
+    local text = table.concat(vim.tbl_map(function(c) return c[1] end, marks[1][4].virt_text))
+    assert.is_truthy(text:find("x"), "virt_text should contain variable name 'x'")
+    assert.is_truthy(text:find("42"), "virt_text should contain value '42'")
+  end)
+
+  it("cancels a pending source path when a newer stopped generation wins", function()
+    local stale_path = "/tmp/iv_late_stale.lua"
+    local current_path = "/tmp/iv_late_current.lua"
+
+    H.stop_at("s1", 1, 42)
+    vim.wait(50, function() return dap_stub.count("stackTrace") > 0 end, 5)
+    dap_stub.respond_pending("stackTrace", {
+      stackFrames = { { id = 42, source = { path = stale_path }, line = 1 } },
+    })
+
+    H.stop_at("s1", 1, 99)
+    vim.wait(50, function() return dap_stub.count("stackTrace") >= 2 end, 5)
+    dap_stub.respond_pending("stackTrace", {
+      stackFrames = { { id = 99, source = { path = current_path }, line = 1 } },
+    })
+
+    local stale_buf = make_late_buf(stale_path, {
+      "local x = 42",
+    })
+    vim.wait(30, function() return dap_stub.count("stackTrace") >= 3 end, 5)
+    assert.equals(2, dap_stub.count("stackTrace"),
+      "loading the stale generation's source must not trigger annotation")
+    assert.equals(0, #get_marks(stale_buf))
+
+    local current_buf = make_late_buf(current_path, {
+      "local y = 99",
+    })
+    vim.wait(50, function() return dap_stub.count("stackTrace") >= 3 end, 5)
+    assert.equals(3, dap_stub.count("stackTrace"),
+      "loading the current generation's source should trigger deferred annotation")
+    dap_stub.respond_pending("stackTrace", {
+      stackFrames = { { id = 99, source = { path = current_path }, line = 1 } },
+    })
+    dap_stub.respond_pending("scopes", {
+      scopes = { { name = "Locals", variablesReference = 200, expensive = false } },
+    })
+    dap_stub.respond_pending("variables", {
+      variables = { { name = "y", value = "99", type = "number" } },
+    })
+
+    assert.equals(0, #get_marks(stale_buf))
+    assert.equals(1, #get_marks(current_buf))
   end)
 end)
 

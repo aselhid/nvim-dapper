@@ -24,6 +24,7 @@ require("nvim-dapper.views.conventions")  -- installs highlight defaults (side e
 
 local SUBSCRIBER_ID = "inline-values"
 local CONCERN_NAME  = "inline-values"
+local AUGROUP_NAME  = "nvim_dapper_inline_values"
 
 local M = {}
 
@@ -86,6 +87,15 @@ local subscribed = false
 ---@type integer  monotonic staleness guard
 local generation = 0
 
+---@type integer|nil
+local augroup = nil
+
+---@type table|nil
+local pending_context = nil
+
+---@type string|nil
+local scheduled_refresh_key = nil
+
 -- ─── Namespace management ───────────────────────────────────────────────────
 
 local function ensure_namespace()
@@ -117,27 +127,89 @@ local function value_hl(var_type)
   return TYPE_HIGHLIGHTS[var_type:lower()] or "DapperVariablesObject"
 end
 
+-- ─── Source-buffer matching ─────────────────────────────────────────────────
+
+local function normalize_path(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  return vim.fn.resolve(vim.fn.fnamemodify(path, ":p"))
+end
+
+local function buffer_matches_path(buf, norm_source)
+  if not norm_source or not api.nvim_buf_is_valid(buf) then return false end
+  local bname = api.nvim_buf_get_name(buf)
+  if bname == "" then return false end
+  local ok, listed = pcall(api.nvim_get_option_value, "buflisted", { buf = buf })
+  if not ok or not listed then return false end
+  return normalize_path(bname) == norm_source
+end
+
+local function matching_listed_buffers(norm_source)
+  local matching_bufs = {}
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if buffer_matches_path(buf, norm_source) then
+      matching_bufs[#matching_bufs + 1] = buf
+    end
+  end
+  return matching_bufs
+end
+
+local function clear_pending_context()
+  pending_context = nil
+  scheduled_refresh_key = nil
+end
+
+local function context_is_current(ctx)
+  if not ctx or ctx.generation ~= generation then return false end
+  local session = get_session()
+  if not session.is_paused() then return false end
+  if session.current_frame() ~= ctx.frame_id then return false end
+  if ctx.session_id ~= nil and session.current_session() ~= ctx.session_id then return false end
+  return true
+end
+
 -- ─── Line scanner ───────────────────────────────────────────────────────────
 
--- For each variable name scan `lines` for the first whole-word occurrence.
+-- For each variable name scan `lines` for the first whole-word occurrence in
+-- frame-line order: stopped line through EOF, then nearest preceding lines.
 -- Returns a table keyed by 0-indexed line number, values are ordered lists of
 -- variable records whose first match falls on that line.
-local function scan_lines(lines, variables)
+local function scan_lines(lines, variables, frame_line)
   local line_to_vars = {}
+  local start_line = 1
+  if type(frame_line) == "number" and frame_line == math.floor(frame_line) then
+    start_line = math.min(math.max(frame_line, 1), #lines)
+  end
+
   for _, var in ipairs(variables) do
     local name = var.name
     if type(name) == "string" and name ~= "" then
       -- Escape any pattern magic characters in the name, then apply word boundaries.
       local escaped = name:gsub("([%(%)%.%%%+%-%*%?%[%^%$%]])", "%%%1")
       local pattern  = "%f[%w_]" .. escaped .. "%f[^%w_]"
-      for i, line in ipairs(lines) do
+
+      local function record_if_found(i)
+        local line = lines[i]
         if line:find(pattern) then
           local idx = i - 1  -- convert to 0-indexed
           if line_to_vars[idx] == nil then
             line_to_vars[idx] = {}
           end
           line_to_vars[idx][#line_to_vars[idx] + 1] = var
+          return true
+        end
+        return false
+      end
+
+      local found = false
+      for i = start_line, #lines do
+        if record_if_found(i) then
+          found = true
           break
+        end
+      end
+      if not found then
+        for i = start_line - 1, 1, -1 do
+          if record_if_found(i) then break end
         end
       end
     end
@@ -173,10 +245,12 @@ end
 -- vim.schedule so the session-manager dispatch loop is never blocked. The
 -- captured `gen` is checked at every async boundary; stale responses are
 -- silently dropped without mutating state.
-local function annotate_frame(frame_id)
+local function annotate_frame(frame_id, opts)
+  opts = opts or {}
   local gen       = generation
   local max_vars  = config.max_vars
   local max_lines = config.max_lines
+  local session_id = opts.session_id
 
   vim.schedule(function()
     if gen ~= generation then return end
@@ -192,33 +266,33 @@ local function annotate_frame(frame_id)
         if gen ~= generation then return end
         if st_err or not st_body then return end
         local source_path = nil
+        local frame_line = nil
         for _, frame in ipairs(st_body.stackFrames or {}) do
           if frame.id == frame_id and frame.source then
             source_path = frame.source.path
+            frame_line = frame.line
             break
           end
         end
         if source_path == nil then return end
 
         -- Step 2: find loaded buffers whose path matches the frame source.
-        -- vim.fn.resolve() expands symlinks (needed on macOS where /tmp → /private/tmp).
-        local norm_source = vim.fn.resolve(vim.fn.fnamemodify(source_path, ":p"))
-        local matching_bufs = {}
-        for _, buf in ipairs(api.nvim_list_bufs()) do
-          if api.nvim_buf_is_valid(buf) then
-            local bname = api.nvim_buf_get_name(buf)
-            if bname ~= "" then
-              local ok2, listed = pcall(api.nvim_get_option_value, "buflisted", { buf = buf })
-              if ok2 and listed then
-                local norm_bname = vim.fn.resolve(vim.fn.fnamemodify(bname, ":p"))
-                if norm_bname == norm_source then
-                  matching_bufs[#matching_bufs + 1] = buf
-                end
-              end
-            end
+        local norm_source = normalize_path(source_path)
+        if norm_source == nil then return end
+        local matching_bufs = matching_listed_buffers(norm_source)
+        if #matching_bufs == 0 then
+          if opts.remember_missing and gen == generation then
+            pending_context = {
+              generation  = gen,
+              frame_id    = frame_id,
+              session_id  = session_id or get_session().current_session(),
+              thread_id   = thread_id,
+              source_path = norm_source,
+            }
           end
+          return
         end
-        if #matching_bufs == 0 then return end
+        pending_context = nil
 
         -- Step 3: scopes request.
         local ok3, err3 = pcall(function()
@@ -250,7 +324,7 @@ local function annotate_frame(frame_id)
                   local ok_place, err_place = pcall(function()
                     local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
                     if #lines > max_lines then return end
-                    local line_to_vars = scan_lines(lines, all_variables)
+                    local line_to_vars = scan_lines(lines, all_variables, frame_line)
                     place_annotations(buf, line_to_vars)
                   end)
                   if not ok_place then
@@ -309,6 +383,52 @@ local function annotate_frame(frame_id)
   end)
 end
 
+-- ─── Buffer availability events ─────────────────────────────────────────────
+
+local function pending_key(ctx)
+  return tostring(ctx.generation) .. "\n" .. tostring(ctx.frame_id) .. "\n" .. ctx.source_path
+end
+
+local function on_buffer_available(buf)
+  local ctx = pending_context
+  if not context_is_current(ctx) then return end
+  if not buffer_matches_path(buf, ctx.source_path) then return end
+
+  local key = pending_key(ctx)
+  if scheduled_refresh_key == key then return end
+  scheduled_refresh_key = key
+
+  vim.schedule(function()
+    if scheduled_refresh_key == key then
+      scheduled_refresh_key = nil
+    end
+    if not context_is_current(ctx) then return end
+    if #matching_listed_buffers(ctx.source_path) == 0 then return end
+    annotate_frame(ctx.frame_id, {
+      session_id = ctx.session_id,
+      remember_missing = false,
+    })
+  end)
+end
+
+local function clear_augroup()
+  if augroup ~= nil then
+    pcall(api.nvim_del_augroup_by_id, augroup)
+    augroup = nil
+  end
+end
+
+local function ensure_augroup()
+  clear_augroup()
+  augroup = api.nvim_create_augroup(AUGROUP_NAME, { clear = true })
+  api.nvim_create_autocmd({ "BufReadPost", "BufWinEnter", "BufEnter" }, {
+    group = augroup,
+    callback = function(args)
+      on_buffer_available(args.buf)
+    end,
+  })
+end
+
 -- ─── Session event handler ───────────────────────────────────────────────────
 
 local function on_session_event(event)
@@ -318,17 +438,22 @@ local function on_session_event(event)
       or kind == "frame_changed"
       or kind == "focus_changed" then
     generation = generation + 1
+    clear_pending_context()
     -- Clear any prior annotations before re-fetching. Two consecutive `stopped`
     -- events without an intervening `continued` (e.g. multi-threaded adapter)
     -- otherwise leak stale marks from the previous frame's source.
     get_pool().clear(CONCERN_NAME)
     local frame_id = get_session().current_frame()
     if frame_id == nil then return end
-    annotate_frame(frame_id)
+    annotate_frame(frame_id, {
+      session_id = event.session_id,
+      remember_missing = true,
+    })
 
   elseif kind == "continued" or kind == "session_terminated"
       or kind == "adapter_failed" or kind == "attach_failed" then
     generation = generation + 1
+    clear_pending_context()
     get_pool().clear(CONCERN_NAME)
   end
 end
@@ -344,9 +469,14 @@ function M.setup(opts)
 
   validate_and_apply_opts(opts or {})
 
-  if not config.enabled then return end
+  if not config.enabled then
+    clear_augroup()
+    clear_pending_context()
+    return
+  end
 
   ensure_namespace()
+  ensure_augroup()
   get_session().subscribe(SUBSCRIBER_ID, on_session_event)
   subscribed = true
 end
@@ -362,6 +492,8 @@ function M._reset()
     pcall(function() get_session().unsubscribe(SUBSCRIBER_ID) end)
     subscribed = false
   end
+  clear_augroup()
+  clear_pending_context()
   pcall(function() get_pool().clear(CONCERN_NAME) end)
   generation = 0
   namespace  = nil
