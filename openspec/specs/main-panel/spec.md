@@ -171,6 +171,30 @@ set before `on_mount` is invoked:
 - **AND** the view's scratch buffer is the same buffer on both
   activations (same `bufnr`)
 
+### Requirement: Panel-owned split window recognition
+
+The main panel SHALL expose a read-only helper that identifies whether a
+window is currently owned by the panel as one of its split windows. The helper
+MUST return true for any valid open split window in the panel's indexed
+`wins` table and false for invalid windows, source/editing windows, and panel
+windows that have already been closed.
+
+Consumers that need to distinguish panel windows from source windows MUST use
+this ownership check rather than comparing only against `panel.get_win()`,
+because `panel.get_win()` is focus-sensitive and may return only one split.
+
+#### Scenario: Every open split is recognized as panel-owned
+- **WHEN** the panel is open with three configured split windows
+- **THEN** the panel-owned-window helper returns true for
+  `panel.split_win(1)`, `panel.split_win(2)`, and `panel.split_win(3)`
+- **AND** the helper returns false for an editing source window in the same
+  tabpage
+
+#### Scenario: Closed split window is no longer recognized
+- **WHEN** the panel is opened and then closed
+- **THEN** the panel-owned-window helper returns false for the previously
+  owned split window handle
+
 ### Requirement: View switching is O(1) and preserves view state
 
 `panel.show_view(id)` and `panel.cycle_view(direction)` MUST switch views in
@@ -188,6 +212,12 @@ split. Calling `show_view(id)` while the panel is closed MUST open all
 configured splits and activate `id` in its owning split. `cycle_view(direction)`
 cycles within the focused split. If the cursor is in no panel split,
 `cycle_view` MUST be a no-op and return without error.
+
+Opening the panel MUST leave every initial active split in the same usable
+activation state as a later `show_view()` switch: each active view has a final
+`ctx.win` and `ctx.split_id`, the split winbar is current, and keyboard-driven
+cycling works immediately from any focused panel split without requiring a
+winbar click.
 
 With default config, `show_view` and `cycle_view` operate on the single split
 containing all registered views.
@@ -258,6 +288,22 @@ containing all registered views.
   invoked
 - **THEN** only split 1's switcher advances by one entry
 - **AND** every other split's active view is unchanged
+
+#### Scenario: cycle_view works immediately after panel open
+- **WHEN** the panel opens with split 1 containing `variables` and `stack`
+- **AND** focus is in split 1's active panel buffer
+- **AND** the user has not clicked the winbar
+- **AND** `panel.cycle_view("next")` is invoked
+- **THEN** split 1 advances to the next view
+- **AND** no additional panel windows are created
+
+#### Scenario: user window navigation from a panel split does not duplicate the panel
+- **WHEN** the panel is open with multiple split windows
+- **AND** focus is in any panel split
+- **AND** a user window-navigation mapping moves focus toward an adjacent
+  non-panel window
+- **THEN** the existing panel remains a single main-panel instance
+- **AND** no additional main-panel split region is opened
 
 ### Requirement: State-read accessors
 
@@ -923,4 +969,3 @@ clear error and leave no panel split windows open.
 - **AND** `panel.open()` is invoked
 - **THEN** the call raises a clear size error
 - **AND** `panel.is_open()` returns `false`
-

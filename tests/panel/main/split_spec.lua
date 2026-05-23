@@ -144,6 +144,36 @@ describe("panel.main configurable splits", function()
     assert.equals(panel.split_win(1), panel.get_win())
   end)
 
+  it("2.5 is_panel_win recognizes open splits and rejects source and closed windows", function()
+    panel.setup({ splits = {
+      { view = "variables" },
+      { view = "stack" },
+      { view = "console" },
+    } })
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("stack"))
+    panel.register_view(make_spec("console"))
+    panel.open()
+
+    local split_wins = {
+      panel.split_win(1),
+      panel.split_win(2),
+      panel.split_win(3),
+    }
+    vim.cmd("topleft new")
+    local source_win = vim.api.nvim_get_current_win()
+
+    for _, win in ipairs(split_wins) do
+      assert.is_true(panel.is_panel_win(win))
+    end
+    assert.is_false(panel.is_panel_win(source_win))
+
+    panel.close()
+    for _, win in ipairs(split_wins) do
+      assert.is_false(panel.is_panel_win(win))
+    end
+  end)
+
   -- ── 3. Split window layout ─────────────────────────────────────────────
 
   it("3.1 creates N flat sibling splits left-to-right for bottom placement", function()
@@ -227,6 +257,30 @@ describe("panel.main configurable splits", function()
     assert.are.same({ "a", "b" }, blurred)
   end)
 
+  it("4.1b closing a non-panel window does not clear panel split ownership", function()
+    panel.setup({ splits = {
+      { view = "variables" },
+      { view = "stack" },
+      { view = "console" },
+    } })
+    for _, id in ipairs({ "variables", "stack", "console" }) do
+      panel.register_view(make_spec(id))
+    end
+    panel.open()
+    local initial_wins = { panel.split_win(1), panel.split_win(2), panel.split_win(3) }
+
+    vim.cmd("topleft new")
+    local source_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_close(source_win, true)
+    vim.wait(50)
+
+    assert.is_true(panel.is_open())
+    assert.are.same(initial_wins, { panel.split_win(1), panel.split_win(2), panel.split_win(3) })
+    for _, win in ipairs(initial_wins) do
+      assert.is_true(panel.is_panel_win(win))
+    end
+  end)
+
   it("4.2 show_view focuses and switches only the owning split", function()
     panel.setup({ splits = {
       { views = { "variables", "stack" } },
@@ -259,6 +313,112 @@ describe("panel.main configurable splits", function()
     vim.cmd("topleft new")
     panel.cycle_view("next")
     assert.equals("stack", panel.split_view(1))
+  end)
+
+  it("4.3b cycle_view works from each focused split immediately after open", function()
+    panel.setup({ splits = {
+      { views = { "variables", "stack" } },
+      { views = { "watches", "console" } },
+    } })
+    for _, id in ipairs({ "variables", "stack", "watches", "console" }) do
+      panel.register_view(make_spec(id))
+    end
+    panel.open()
+    local initial_wins = { panel.split_win(1), panel.split_win(2) }
+
+    vim.api.nvim_set_current_win(panel.split_win(1))
+    panel.cycle_view("next")
+    assert.equals("stack", panel.split_view(1))
+    assert.equals("watches", panel.split_view(2))
+
+    vim.api.nvim_set_current_win(panel.split_win(2))
+    panel.cycle_view("next")
+    assert.equals("stack", panel.split_view(1))
+    assert.equals("console", panel.split_view(2))
+    assert.are.same(initial_wins, { panel.split_win(1), panel.split_win(2) })
+  end)
+
+  it("4.3c initial on_focus in every split sees the original source window", function()
+    local focused = {}
+    panel.setup({ splits = {
+      { view = "variables" },
+      { view = "stack" },
+      { view = "console" },
+    } })
+    for _, id in ipairs({ "variables", "stack", "console" }) do
+      panel.register_view(make_spec(id, {
+        on_focus = function(_buf, ctx)
+          focused[id] = {
+            prev_win = vim.fn.win_getid(vim.fn.winnr("#")),
+            split_id = ctx.split_id,
+            win = ctx.win,
+          }
+        end,
+      }))
+    end
+
+    vim.cmd("topleft new")
+    local source_win = vim.api.nvim_get_current_win()
+    panel.open()
+
+    for split, id in ipairs({ "variables", "stack", "console" }) do
+      assert.equals(source_win, focused[id].prev_win)
+      assert.equals(split, focused[id].split_id)
+      assert.equals(panel.split_win(split), focused[id].win)
+    end
+  end)
+
+  it("4.3d reopening/focusing from any split does not create another panel region", function()
+    panel.setup({ splits = {
+      { view = "variables" },
+      { view = "stack" },
+      { view = "console" },
+    } })
+    for _, id in ipairs({ "variables", "stack", "console" }) do
+      panel.register_view(make_spec(id))
+    end
+    panel.open()
+    local initial_wins = { panel.split_win(1), panel.split_win(2), panel.split_win(3) }
+
+    for split = 1, 3 do
+      vim.api.nvim_set_current_win(initial_wins[split])
+      panel.open()
+      assert.equals(initial_wins[split], vim.api.nvim_get_current_win())
+      assert.are.same(initial_wins, { panel.split_win(1), panel.split_win(2), panel.split_win(3) })
+    end
+  end)
+
+  it("4.3e mouse-like focus into an active split refreshes focus context", function()
+    local focused = {}
+    panel.setup({ splits = {
+      { view = "variables" },
+      { view = "stack" },
+      { view = "console" },
+    } })
+    for _, id in ipairs({ "variables", "stack", "console" }) do
+      panel.register_view(make_spec(id, {
+        on_focus = function(_buf, ctx)
+          focused[#focused + 1] = {
+            id = id,
+            prev_win = vim.fn.win_getid(vim.fn.winnr("#")),
+            split_id = ctx.split_id,
+            win = ctx.win,
+          }
+        end,
+      }))
+    end
+    panel.open()
+    focused = {}
+
+    vim.cmd("topleft new")
+    local source_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_set_current_win(panel.split_win(2))
+
+    assert.equals(1, #focused)
+    assert.equals("stack", focused[1].id)
+    assert.equals(source_win, focused[1].prev_win)
+    assert.equals(2, focused[1].split_id)
+    assert.equals(panel.split_win(2), focused[1].win)
   end)
 
   it("4.4 reopens with each split's last-active view", function()

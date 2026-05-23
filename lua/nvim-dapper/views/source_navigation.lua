@@ -19,6 +19,15 @@ local function is_dapper_view_window(win)
   return ok_ft and type(ft) == "string" and ft:match("^dapper%-") ~= nil
 end
 
+local function is_main_panel_window(win)
+  local ok, panel = pcall(require, "nvim-dapper.panel.main")
+  if not ok or type(panel) ~= "table" or type(panel.is_panel_win) ~= "function" then
+    return false
+  end
+  local ok_owned, owned = pcall(panel.is_panel_win, win)
+  return ok_owned and owned == true
+end
+
 function M.is_eligible_source_window(win, panel_win)
   if not win or not api.nvim_win_is_valid(win) then return false end
   if panel_win and api.nvim_win_is_valid(panel_win) then
@@ -29,6 +38,7 @@ function M.is_eligible_source_window(win, panel_win)
   elseif api.nvim_win_get_tabpage(win) ~= api.nvim_get_current_tabpage() then
     return false
   end
+  if is_main_panel_window(win) then return false end
   return not is_dapper_view_window(win)
 end
 

@@ -53,6 +53,7 @@ local panel_placement = "bottom"
 local geometry = { height = nil, width = nil }
 local auto_open = false
 local session_subscribed = false
+local suppress_focus_autocmd = false
 
 -- Helpers.
 
@@ -89,6 +90,14 @@ local function valid_win(w)
   return nil
 end
 
+---@param win integer
+local function set_current_win_suppressed(win)
+  suppress_focus_autocmd = true
+  local ok, err = pcall(api.nvim_set_current_win, win)
+  suppress_focus_autocmd = false
+  if not ok then error(err, 2) end
+end
+
 ---@return boolean
 local function panel_open()
   for i, w in ipairs(wins) do
@@ -115,6 +124,16 @@ local function focused_split_or_default()
   if split then return split end
   for i, w in ipairs(wins) do
     if valid_win(w) then return i end
+  end
+  return nil
+end
+
+---@param win integer|nil
+---@return integer|nil
+local function split_for_win(win)
+  if not valid_win(win) then return nil end
+  for i, panel_win in ipairs(wins) do
+    if win == panel_win and valid_win(panel_win) then return i end
   end
   return nil
 end
@@ -283,6 +302,65 @@ local function ensure_mounted_for_split(id, split, win)
   end
 end
 
+---@param split integer
+---@param id string
+local function activate_split_view(split, id)
+  local target_win = valid_win(wins[split])
+  if not target_win then return end
+
+  local prev_id = active[split]
+  if id == prev_id then
+    api.nvim_set_current_win(target_win)
+    return
+  end
+
+  if prev_id then
+    local prev_spec = views[prev_id]
+    local prev_ctx = ctxs[prev_id]
+    local prev_buf = bufs[prev_id]
+    prev_ctx.win = target_win
+    prev_ctx.split_id = split
+    if prev_spec.on_blur and prev_buf and api.nvim_buf_is_valid(prev_buf) then
+      local ok, err = pcall(prev_spec.on_blur, prev_buf, prev_ctx)
+      if not ok then
+        vim.notify(
+          string.format("[nvim-dapper.panel.main] on_blur(%s) errored: %s", prev_id, tostring(err)),
+          vim.log.levels.ERROR
+        )
+      end
+    end
+    prev_ctx.win = nil
+    prev_ctx.split_id = nil
+  end
+
+  ensure_mounted_for_split(id, split, target_win)
+  set_current_win_suppressed(target_win)
+  api.nvim_win_set_buf(target_win, bufs[id])
+  active[split] = id
+  last_active[split] = id
+  update_winbar()
+  local spec = views[id]
+  if spec.on_focus then spec.on_focus(bufs[id], ctxs[id]) end
+end
+
+local function refocus_current_split()
+  if suppress_focus_autocmd then return end
+  local win = valid_win(api.nvim_get_current_win())
+  local split = split_for_win(win)
+  if not split then return end
+  local id = active[split]
+  if not id then return end
+  local buf = bufs[id]
+  if not buf or not api.nvim_buf_is_valid(buf) then return end
+  if api.nvim_win_get_buf(win) ~= buf then return end
+
+  local ctx = ctxs[id]
+  ctx.win = win
+  ctx.split_id = split
+  local spec = views[id]
+  if spec.on_focus then spec.on_focus(buf, ctx) end
+end
+
 -- Cleanup.
 
 ---@param split integer
@@ -402,6 +480,12 @@ function M.split_win(index)
   return valid_win(wins[index])
 end
 
+---@param win integer|nil
+---@return boolean
+function M.is_panel_win(win)
+  return split_for_win(win) ~= nil
+end
+
 ---@return boolean
 function M.is_open()
   return panel_open()
@@ -432,39 +516,7 @@ function M.show_view(id)
   local target_win = valid_win(wins[target_split])
   if not target_win then return end
 
-  local prev_id = active[target_split]
-  if id == prev_id then
-    api.nvim_set_current_win(target_win)
-    return
-  end
-
-  if prev_id then
-    local prev_spec = views[prev_id]
-    local prev_ctx = ctxs[prev_id]
-    local prev_buf = bufs[prev_id]
-    prev_ctx.win = target_win
-    prev_ctx.split_id = target_split
-    if prev_spec.on_blur and prev_buf and api.nvim_buf_is_valid(prev_buf) then
-      local ok, err = pcall(prev_spec.on_blur, prev_buf, prev_ctx)
-      if not ok then
-        vim.notify(
-          string.format("[nvim-dapper.panel.main] on_blur(%s) errored: %s", prev_id, tostring(err)),
-          vim.log.levels.ERROR
-        )
-      end
-    end
-    prev_ctx.win = nil
-    prev_ctx.split_id = nil
-  end
-
-  ensure_mounted_for_split(id, target_split, target_win)
-  api.nvim_set_current_win(target_win)
-  api.nvim_win_set_buf(target_win, bufs[id])
-  active[target_split] = id
-  last_active[target_split] = id
-  update_winbar()
-  local spec = views[id]
-  if spec.on_focus then spec.on_focus(bufs[id], ctxs[id]) end
+  activate_split_view(target_split, id)
 end
 
 ---@param direction "next"|"prev"
@@ -547,6 +599,7 @@ function M.open(target_id)
   for split = 1, #order_by_split do
     initial_ids[split] = initial_view_for_split(split, target_id)
   end
+  local origin_win = valid_win(api.nvim_get_current_win())
 
   for split, id in ipairs(initial_ids) do
     ensure_mounted_for_split(id, split, nil)
@@ -576,22 +629,12 @@ function M.open(target_id)
 
   wins = created_or_err
   for split, id in ipairs(initial_ids) do
-    local win = wins[split]
-    api.nvim_win_set_buf(win, bufs[id])
-    ctxs[id].win = win
-    ctxs[id].split_id = split
-    active[split] = id
-    last_active[split] = id
-  end
-  update_winbar()
-  api.nvim_set_current_win(wins[target_split or 1])
-
-  for split, id in ipairs(initial_ids) do
-    local spec = views[id]
-    if spec.on_focus then
-      spec.on_focus(bufs[id], ctxs[id])
+    if origin_win and valid_win(origin_win) then
+      api.nvim_set_current_win(origin_win)
     end
+    activate_split_view(split, id)
   end
+  set_current_win_suppressed(wins[target_split or 1])
 end
 
 function M.close()
@@ -683,9 +726,12 @@ local function setup_static()
         elseif valid_win(w) then
           survivors[#survivors + 1] = w
         end
-        wins[i] = nil
       end
       if not matched then return end
+
+      for i in ipairs(wins) do
+        wins[i] = nil
+      end
 
       in_panel_cleanup()
       for _, w in ipairs(survivors) do
@@ -694,6 +740,11 @@ local function setup_static()
         end
       end
     end,
+  })
+
+  api.nvim_create_autocmd("WinEnter", {
+    group = group,
+    callback = refocus_current_split,
   })
 
   vim.cmd("hi default link " .. HL_ACTIVE .. " Title")
@@ -859,6 +910,7 @@ function M._reset()
   panel_placement = "bottom"
   geometry = { height = nil, width = nil }
   auto_open = false
+  suppress_focus_autocmd = false
 
   setup_static()
 end
