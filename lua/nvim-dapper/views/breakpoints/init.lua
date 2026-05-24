@@ -411,6 +411,47 @@ local function build_set_fn_bps_args(bps)
   return out
 end
 
+local function dap_breakpoints_module()
+  local ok, mod = pcall(require, "dap.breakpoints")
+  if not ok or type(mod) ~= "table" then return nil end
+  return mod
+end
+
+---@param path string|nil
+---@return integer|nil
+local function find_loaded_bufnr(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  local target = vim.fn.fnamemodify(path, ":p")
+  for _, bufnr in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(bufnr) then
+      local ok, name = pcall(api.nvim_buf_get_name, bufnr)
+      if ok and name ~= "" and vim.fn.fnamemodify(name, ":p") == target then
+        return bufnr
+      end
+    end
+  end
+  return nil
+end
+
+---@param row table
+local function remove_local_source_breakpoint(row)
+  local mod = dap_breakpoints_module()
+  if not mod or not row or not row.bp then return end
+
+  local id = row.bp.id
+  if id ~= nil and type(mod.remove_by_id) == "function" then
+    local ok = pcall(mod.remove_by_id, id)
+    if ok then return end
+  end
+
+  if type(mod.remove) ~= "function" then return end
+  local path = row.path or row.bp.source_path
+  local line = row.bp.line
+  local bufnr = find_loaded_bufnr(path)
+  if bufnr == nil or line == nil then return end
+  pcall(mod.remove, bufnr, line)
+end
+
 ---@param row table   { kind, path?, bp? }
 ---@param mutate fun(bp: table): table
 ---Issue a `setBreakpoints` request for the source-path containing `row.bp`,
@@ -712,6 +753,7 @@ local function register_actions()
     if row == nil then return end
     local kind = row_kind(row)
     if kind == "source" then
+      remove_local_source_breakpoint(row)
       issue_source_set(row, function(_bp) return nil end)
     elseif kind == "fn" then
       issue_fn_set(row, function(_bp) return nil end)

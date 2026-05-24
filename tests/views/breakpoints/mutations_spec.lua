@@ -26,6 +26,19 @@ local function arm_source_bp(session_id, path, line, id, opts)
   )
 end
 
+local function source_buf(path)
+  local bufnr = vim.fn.bufadd(path)
+  vim.fn.bufload(bufnr)
+  return bufnr
+end
+
+local function has_line(bps, path, line)
+  for _, bp in ipairs(bps) do
+    if bp.source_path == path and bp.line == line then return true end
+  end
+  return false
+end
+
 describe("breakpoints-view mutations", function()
   local panel, view
 
@@ -88,6 +101,77 @@ describe("breakpoints-view mutations", function()
     -- Only line=20 should remain.
     assert.equals(1, #last.args.breakpoints)
     assert.equals(20, last.args.breakpoints[1].line)
+  end)
+
+  it("9.7a remove deletes the source breakpoint by adapter id before sync can restore it", function()
+    panel = fresh()
+    dap_stub.install({ active = true })
+    local path = vim.fn.tempname() .. ".ts"
+    local bufnr = source_buf(path)
+    path = vim.api.nvim_buf_get_name(bufnr)
+    local by_buf = {
+      [bufnr] = {
+        { id = 1, line = 10, enabled = true },
+        { id = 2, line = 20, enabled = true },
+      },
+    }
+    H.install_dap_breakpoints_stub(by_buf)
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = path }, breakpoints = { { line = 10 }, { line = 20 } } },
+      { breakpoints = { { id = 1, verified = true, line = 10 }, { id = 2, verified = true, line = 20 } } }
+    )
+
+    local row = {
+      kind = "source-bp", path = path,
+      bp = { id = 1, source_path = path, line = 10, enabled = true },
+    }
+    view.dispatch("remove", { row = row })
+
+    assert.equals(1, #by_buf[bufnr])
+    assert.equals(20, by_buf[bufnr][1].line)
+
+    require("nvim-dapper.session").sync_breakpoints()
+    local synced = require("nvim-dapper.session").current_breakpoints()
+    assert.is_false(has_line(synced, path, 10))
+    assert.is_true(has_line(synced, path, 20))
+  end)
+
+  it("9.7b remove falls back to deleting a source breakpoint by buffer and line", function()
+    panel = fresh()
+    dap_stub.install({ active = true })
+    local path = vim.fn.tempname() .. ".ts"
+    local bufnr = source_buf(path)
+    path = vim.api.nvim_buf_get_name(bufnr)
+    local by_buf = {
+      [bufnr] = {
+        { line = 10, enabled = true },
+        { id = 2, line = 20, enabled = true },
+      },
+    }
+    H.install_dap_breakpoints_stub(by_buf)
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = path }, breakpoints = { { line = 10 }, { line = 20 } } },
+      { breakpoints = { { verified = true, line = 10 }, { id = 2, verified = true, line = 20 } } }
+    )
+
+    local row = {
+      kind = "source-bp", path = path,
+      bp = { source_path = path, line = 10, enabled = true },
+    }
+    view.dispatch("remove", { row = row })
+
+    assert.equals(1, #by_buf[bufnr])
+    assert.equals(20, by_buf[bufnr][1].line)
   end)
 
   it("9.8 edit-condition non-empty issues setBreakpoints with new condition", function()

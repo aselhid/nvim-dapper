@@ -457,9 +457,28 @@ end
 ---@param by_buf table  { [bufnr] = { { line, ... }, ... } }
 function M.install_dap_breakpoints_stub(by_buf, opts)
   opts = opts or {}
+  by_buf = by_buf or {}
   package.loaded["dap.breakpoints"] = {
-    get = function() return by_buf or {} end,
+    get = function() return by_buf end,
     get_function_breakpoints = function() return opts.function_breakpoints or {} end,
+    remove_by_id = function(id)
+      for bufnr, bps in pairs(by_buf) do
+        local kept = {}
+        for _, bp in ipairs(bps) do
+          if bp.id ~= id then kept[#kept + 1] = bp end
+        end
+        by_buf[bufnr] = kept
+      end
+    end,
+    remove = function(bufnr, line)
+      local bps = by_buf[bufnr]
+      if type(bps) ~= "table" then return end
+      local kept = {}
+      for _, bp in ipairs(bps) do
+        if bp.line ~= line then kept[#kept + 1] = bp end
+      end
+      by_buf[bufnr] = kept
+    end,
   }
 end
 
