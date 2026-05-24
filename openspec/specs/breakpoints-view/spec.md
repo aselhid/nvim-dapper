@@ -480,6 +480,10 @@ registered by the view itself at module setup:
   request.
 - `remove` — drop the breakpoint at the cursor and issue the
   corresponding `set*Breakpoints` request with the row excluded.
+  For source-breakpoint rows, `remove` MUST also delete the
+  matching entry from `nvim-dap`'s canonical local breakpoint
+  store/signs before any future Dapper re-sync from
+  `require("dap.breakpoints").get()`.
 - `edit-condition` — prompt via `vim.ui.input` for a new
   condition expression and issue the corresponding
   `set*Breakpoints` request. Empty input clears the condition;
@@ -534,6 +538,18 @@ prompt; the §3.2 confirmation-flow requirement applies to
 - **THEN** the view emits `vim.notify` at info level identifying
   that a session is required
 - **AND** issues no DAP request
+
+#### Scenario: Source remove persists across canonical breakpoint re-sync
+- **WHEN** a source-breakpoint row is removed with `remove`
+- **AND** `nvim-dap`'s local breakpoint store previously contained
+  that breakpoint
+- **THEN** the view deletes the matching local breakpoint entry
+  and source-buffer sign from `nvim-dap`
+- **AND** the view issues a `setBreakpoints` request for the
+  source path with the removed row excluded
+- **AND** a later Dapper re-sync from
+  `require("dap.breakpoints").get()` does not restore the removed
+  breakpoint
 
 #### Scenario: edit-condition with empty input clears the condition
 - **WHEN** the user invokes `edit-condition` on a row and submits
@@ -744,4 +760,3 @@ The lint MUST also reject the presence of `vim.keymap.set`,
   calls `vim.keymap.set("n", "<CR>", ...)`
 - **THEN** the lint step fails identifying the file and the
   disallowed call
-

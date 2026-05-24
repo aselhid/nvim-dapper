@@ -520,7 +520,10 @@ registered by the view at module setup:
 - `add-watch` — prompt via `vim.ui.input` (optionally
   pre-filled via `ctx.prefill`) for a new expression and
   append it to the list.
-- `remove-watch` — remove the watch at the cursor.
+- `remove-watch` — remove the top-level watch at the cursor,
+  or remove `ctx.index` when an explicit index is supplied.
+  The action MUST no-op when the cursor row is not a
+  top-level watch row.
 - `edit-watch-expression` — prompt via `vim.ui.input`
   pre-filled with the current expression; replace on submit;
   no-op on cancel.
@@ -598,11 +601,29 @@ a no-op.
   discarded
 - **AND** exactly one `evaluate` request is issued for `e2`
 
-#### Scenario: remove-watch removes and persists
-- **WHEN** the user invokes `remove-watch` on the watch at
-  index 2 (out of three)
+#### Scenario: remove-watch removes and persists by explicit index
+- **WHEN** the user invokes `remove-watch` with `ctx.index`
+  set to watch index 2 (out of three)
 - **THEN** the in-memory list has two entries
 - **AND** the on-disk file is rewritten atomically
+- **AND** no DAP request is issued
+
+#### Scenario: remove-watch removes and persists from cursor watch row
+- **WHEN** the watches view has three watches and the cursor
+  is on the second top-level watch row
+- **AND** the user invokes `remove-watch` through the view
+  keymap dispatch path with only `ctx.win`
+- **THEN** the second watch is removed from the in-memory list
+- **AND** the on-disk file is rewritten atomically
+- **AND** no DAP request is issued
+
+#### Scenario: remove-watch no-ops on child variable row
+- **WHEN** the cursor is on a child variable row inside an
+  expanded watch
+- **AND** the user invokes `remove-watch` through the view
+  keymap dispatch path with only `ctx.win`
+- **THEN** the in-memory watch list is unchanged
+- **AND** the on-disk file is not rewritten
 - **AND** no DAP request is issued
 
 ### Requirement: Jump-to-source defers to variables-view for child rows; no-ops on watch rows
@@ -792,4 +813,3 @@ The lint MUST also reject the presence of `vim.keymap.set`,
   reads the watches file via `vim.fn.readfile(path)`
 - **THEN** the lint step fails identifying the file and the
   disallowed call
-

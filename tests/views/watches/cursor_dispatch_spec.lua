@@ -22,6 +22,14 @@ local function write_watches(path, list)
   f:close()
 end
 
+local function read_persisted(path)
+  local f = io.open(path, "r")
+  if not f then return nil end
+  local s = f:read("*a")
+  f:close()
+  return vim.json.decode(s)
+end
+
 local function setup_paused(persist_path, watches, evaluate_bodies)
   local panel = fresh()
   write_watches(persist_path, watches)
@@ -88,5 +96,99 @@ describe("watches-view cursor-driven dispatch", function()
       if c.command == "variables" then last = c.args end
     end
     assert.equals(300, last.variablesReference)
+  end)
+
+  it("dispatch('remove-watch') with only ctx.win removes the cursor watch row", function()
+    persist_path = tmp_path()
+    panel, view = setup_paused(persist_path, { "a", "b", "c" }, {
+      { result = "1", type = "number", variablesReference = 0 },
+      { result = "2", type = "number", variablesReference = 0 },
+      { result = "3", type = "number", variablesReference = 0 },
+    })
+    local fetch = require("nvim-dapper.views.watches.fetch")
+
+    local row = find_row(panel, "b")
+    assert.is_truthy(row)
+    local win = panel.get_win()
+    vim.api.nvim_win_set_cursor(win, { row, 0 })
+    local before = dap_stub.count("evaluate")
+
+    view.dispatch("remove-watch", { win = win })
+
+    assert.same({ "a", "c" }, fetch._watches())
+    assert.same({ "a", "c" }, read_persisted(persist_path).watches)
+    assert.equals(before, dap_stub.count("evaluate"))
+  end)
+
+  it("dispatch('remove-watch') with only ctx.win removes a loading watch row", function()
+    panel = fresh()
+    persist_path = tmp_path()
+    write_watches(persist_path, { "a", "b", "c" })
+    H.start_session("s1")
+    H.init_session("s1")
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.watches")
+    view._set_persist_path(persist_path)
+    view.setup({})
+    panel.open("watches")
+    local fetch = require("nvim-dapper.views.watches.fetch")
+
+    local row = find_row(panel, "b = loading")
+    assert.is_truthy(row)
+    local win = panel.get_win()
+    vim.api.nvim_win_set_cursor(win, { row, 0 })
+    local before_evaluate = dap_stub.count("evaluate")
+    local before_variables = dap_stub.count("variables")
+
+    view.dispatch("remove-watch", { win = win })
+
+    assert.same({ "a", "c" }, fetch._watches())
+    assert.same({ "a", "c" }, read_persisted(persist_path).watches)
+    assert.equals(before_evaluate, dap_stub.count("evaluate"))
+    assert.equals(before_variables, dap_stub.count("variables"))
+  end)
+
+  it("dispatch('remove-watch') with only ctx.win no-ops on an expanded child row", function()
+    persist_path = tmp_path()
+    panel, view = setup_paused(persist_path, { "obj" }, {
+      { result = "<object>", type = "object", variablesReference = 300 },
+    })
+    local persist = require("nvim-dapper.views.watches.persist")
+    local fetch = require("nvim-dapper.views.watches.fetch")
+
+    local watch_row = find_row(panel, "obj")
+    assert.is_truthy(watch_row)
+    local win = panel.get_win()
+    vim.api.nvim_win_set_cursor(win, { watch_row, 0 })
+    view.dispatch("expand", { win = win })
+    vim.wait(50, function() return dap_stub.count("variables") >= 1 end)
+    dap_stub.respond_pending("variables", {
+      variables = {
+        { name = "child", value = "1", type = "number", variablesReference = 0 },
+      },
+    })
+
+    local child_row = find_row(panel, "child")
+    assert.is_truthy(child_row)
+    vim.api.nvim_win_set_cursor(win, { child_row, 0 })
+    local before_evaluate = dap_stub.count("evaluate")
+    local before_variables = dap_stub.count("variables")
+    local writes = 0
+    local real_write = persist.write
+    persist.write = function(...)
+      writes = writes + 1
+      return real_write(...)
+    end
+
+    local ok, err = pcall(function()
+      view.dispatch("remove-watch", { win = win })
+    end)
+    persist.write = real_write
+    if not ok then error(err) end
+    assert.same({ "obj" }, fetch._watches())
+    assert.same({ "obj" }, read_persisted(persist_path).watches)
+    assert.equals(0, writes)
+    assert.equals(before_evaluate, dap_stub.count("evaluate"))
+    assert.equals(before_variables, dap_stub.count("variables"))
   end)
 end)

@@ -267,19 +267,32 @@ local function render(buf, ctx)
   local r = snapshot.render
   local watches = fetch._watches()
   local paging_rows = nil
+  local function watch_row_nodes()
+    local nodes = {}
+    for i, expr in ipairs(watches) do
+      nodes[i] = {
+        __watch_row = true,
+        index = i,
+        expression = expr,
+        variablesReference = 0,
+      }
+    end
+    return nodes
+  end
   if r == "no-session" then
     if #watches > 0 then
       tree.render_em_dash_values(buf, namespace, watches)
+      last_row_nodes = watch_row_nodes()
     else
       tree.render_empty_state(buf, namespace, "no-session")
+      last_row_nodes = {}
     end
-    last_row_nodes = {}
   elseif r == "session-pending" then
     tree.render_empty_state(buf, namespace, "session-pending")
     last_row_nodes = {}
   elseif r == "running" then
     tree.render_loading_placeholders(buf, namespace, watches)
-    last_row_nodes = {}
+    last_row_nodes = watch_row_nodes()
   elseif r == "no-data" then
     tree.render_empty_state(buf, namespace, "no-data")
     last_row_nodes = {}
@@ -382,8 +395,11 @@ local function register_actions()
     end)
   end)
 
-  actions.action("remove-watch", function(ctx, _node)
+  actions.action("remove-watch", function(ctx, node)
     local idx = ctx and ctx.index
+    if type(idx) ~= "number" and node and node.__watch_row == true then
+      idx = node.index
+    end
     if type(idx) ~= "number" then return end
     local cur = fetch._watches()
     if idx < 1 or idx > #cur then return end
