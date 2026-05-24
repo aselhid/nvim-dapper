@@ -65,10 +65,43 @@ All accessors are synchronous and describe the *focused* session:
 | `session.current_frame()` | Current frame id (`integer\|nil`); nil when not paused |
 | `session.is_paused()` | `true` iff focused thread is currently stopped |
 | `session.is_running()` | `true` iff a session is active and not paused |
+| `session.current_status()` | Fresh display snapshot for the focused session or last stopped session |
 
 Accessors reflect state **after** the most recent dispatched event.  A view
 mounting mid-session calls `current_frame()` to render its initial state
 without waiting for the next event (the "pull" half of push+pull, design D2).
+
+`current_status()` is the display-oriented accessor for UI chrome such as the
+main panel statusline. It returns a fresh table on every call:
+
+```lua
+{
+  state = "idle" | "running" | "paused" | "stopped",
+  label = "IDLE" | "RUNNING" | "PAUSED" | "STOPPED",
+  profile = "Debug API",          -- optional DAP config name
+  request = "launch" | "attach",  -- optional
+  target = "/repo/server.js",     -- optional program/url/cwd/processName hint
+  connection = "127.0.0.1:9229",  -- optional host/address + port hint
+  pid = 12345,                    -- optional processId
+  location = "@ auth.js:18",      -- optional paused source location
+  reason = "breakpoint",          -- optional stop/failure/termination reason
+}
+```
+
+`IDLE` means no session is active and no terminated session is remembered.
+`RUNNING` means the focused session has initialized and the focused thread is
+not paused. `PAUSED` means the focused thread is stopped; when nvim-dap has
+already populated `session.current_frame.source` and `line`, the manager adds
+a compact `location` using the source basename. `STOPPED` means the focused
+session terminated or failed and the manager is retaining its last display
+metadata until a new session starts or the manager resets.
+
+Profile, request, target, connection, and pid metadata are projected from the
+existing `before.launch` / `before.attach` request arguments. The manager
+supports both direct configuration tables and request-envelope shapes that
+carry the debug configuration under `arguments` or `configuration`. It does
+not retain the full request body for display and does not issue DAP requests to
+improve the status snapshot.
 
 ### Event Payload Shape
 

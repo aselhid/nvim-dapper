@@ -219,6 +219,89 @@ local function orientation_for_placement(placement)
   return "horizontal"
 end
 
+-- Statusline.
+
+---@param value any
+---@return string|nil
+local function display_string(value)
+  if value == nil or value == vim.NIL then return nil end
+  local s = tostring(value)
+  if s == "" then return nil end
+  return s
+end
+
+---@param value string
+---@return string
+local function statusline_escape(value)
+  return value:gsub("%%", "%%%%")
+end
+
+---@param status table
+---@return string
+local function format_statusline(status)
+  status = status or {}
+  local state = status.state or "idle"
+  local label = status.label or "IDLE"
+  local head
+  if state == "running" then
+    head = "● " .. label
+  elseif state == "paused" then
+    head = "⏸ " .. label
+    if status.location then head = head .. " " .. tostring(status.location) end
+  elseif state == "stopped" then
+    head = "✕ " .. label
+  else
+    head = label
+  end
+
+  local parts = { head }
+  local profile = display_string(status.profile)
+  local detail
+  if status.pid ~= nil then
+    detail = "PID: " .. tostring(status.pid)
+  elseif status.connection then
+    detail = "✈ " .. tostring(status.connection)
+  elseif status.target then
+    detail = tostring(status.target)
+  end
+
+  if profile then
+    local profile_part = "Profile: " .. profile
+    if detail then profile_part = profile_part .. " (" .. detail .. ")" end
+    parts[#parts + 1] = profile_part
+  elseif detail then
+    parts[#parts + 1] = detail
+  end
+
+  return "%#" .. HL_ACTIVE .. "#" .. statusline_escape(table.concat(parts, " | ")) .. "%*"
+end
+
+---@return integer|nil
+local function status_carrier_split()
+  if #wins == 0 then return nil end
+  if orientation_for_placement(panel_placement) == "vertical" then
+    for i = #wins, 1, -1 do
+      if valid_win(wins[i]) then return i end
+    end
+    return nil
+  end
+  for i, win in ipairs(wins) do
+    if valid_win(win) then return i end
+  end
+  return nil
+end
+
+local function update_statuslines()
+  local carrier = status_carrier_split()
+  if not carrier then return end
+  local line = format_statusline(get_session().current_status())
+  for split, win in ipairs(wins) do
+    if valid_win(win) then
+      vim.wo[win].statusline = (split == carrier) and line or " "
+    end
+  end
+end
+
 -- Winbar.
 
 local CLICK_HANDLER = "v:lua.require'nvim-dapper.panel.main'._winbar_click"
@@ -339,6 +422,7 @@ local function activate_split_view(split, id)
   active[split] = id
   last_active[split] = id
   update_winbar()
+  update_statuslines()
   local spec = views[id]
   if spec.on_focus then spec.on_focus(bufs[id], ctxs[id]) end
 end
@@ -571,6 +655,7 @@ function M.open(target_id)
   if panel_open() then
     local split = focused_split_or_default()
     if split and valid_win(wins[split]) then
+      update_statuslines()
       api.nvim_set_current_win(wins[split])
     end
     return
@@ -634,6 +719,7 @@ function M.open(target_id)
     end
     activate_split_view(split, id)
   end
+  update_statuslines()
   set_current_win_suppressed(wins[target_split or 1])
 end
 
@@ -663,6 +749,8 @@ end
 
 ---@param event table
 local function on_session_event(event)
+  update_statuslines()
+
   local snapshot = copy_list(order)
   for _, id in ipairs(snapshot) do
     local spec = views[id]
@@ -684,6 +772,8 @@ local function on_session_event(event)
         string.format("[nvim-dapper.panel.main] auto-open failed: %s", tostring(err)),
         vim.log.levels.ERROR
       )
+    else
+      update_statuslines()
     end
   end
 end

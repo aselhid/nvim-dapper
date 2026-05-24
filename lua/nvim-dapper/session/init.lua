@@ -62,6 +62,10 @@ M.is_paused = manager.is_paused
 --- @return boolean
 M.is_running = manager.is_running
 
+--- Return a display-oriented snapshot for the focused or last stopped session.
+--- @return dapper.SessionStatus
+M.current_status = manager.current_status
+
 --- Return the current source-breakpoint state of the focused session.
 --- See `dap-session-manager` capability spec for the record shape.
 --- @return table[]

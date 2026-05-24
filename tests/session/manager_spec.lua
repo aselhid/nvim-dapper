@@ -883,4 +883,191 @@ describe("Session manager", function()
     assert.is_true(elapsed_ms < 50, string.format("lifecycle took %.2f ms", elapsed_ms))
   end)
 
+  -- ── 5.26: focused status snapshot ───────────────────────────────────────
+
+  it("5.26a current_status is idle before any session", function()
+    local session = require("nvim-dapper.session")
+    local status = session.current_status()
+
+    assert.equals("idle", status.state)
+    assert.equals("IDLE", status.label)
+    assert.is_nil(status.profile)
+    assert.is_nil(status.target)
+    assert.is_nil(status.connection)
+    assert.is_nil(status.pid)
+    assert.is_nil(status.location)
+  end)
+
+  it("5.26b current_status captures launch profile and target", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1", false, {
+      name = "Debug API",
+      request = "launch",
+      program = "/repo/server.js",
+    })
+    H.init_session("s1")
+
+    local status = session.current_status()
+    assert.equals("running", status.state)
+    assert.equals("RUNNING", status.label)
+    assert.equals("Debug API", status.profile)
+    assert.equals("launch", status.request)
+    assert.equals("/repo/server.js", status.target)
+  end)
+
+  it("5.26c current_status captures attach connection and pid", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1", true, {
+      name = "Remote-Docker",
+      request = "attach",
+      host = "192.168.1.50",
+      port = 9229,
+      processId = 12345,
+    })
+    H.init_session("s1")
+
+    local status = session.current_status()
+    assert.equals("running", status.state)
+    assert.equals("Remote-Docker", status.profile)
+    assert.equals("attach", status.request)
+    assert.equals("192.168.1.50:9229", status.connection)
+    assert.equals(12345, status.pid)
+  end)
+
+  it("5.26c2 current_status captures nested launch or attach arguments", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1", true, {
+      command = "attach",
+      arguments = {
+        name = "Remote-Docker",
+        request = "attach",
+        host = "192.168.1.50",
+        port = 9229,
+        processId = 12345,
+      },
+    })
+    H.init_session("s1")
+
+    local status = session.current_status()
+    assert.equals("running", status.state)
+    assert.equals("Remote-Docker", status.profile)
+    assert.equals("attach", status.request)
+    assert.equals("192.168.1.50:9229", status.connection)
+    assert.equals(12345, status.pid)
+  end)
+
+  it("5.26c3 current_status captures session config when initialized arrives before start response", function()
+    local session = require("nvim-dapper.session")
+    H.create_session_without_start("s1", {
+      name = "Debug API",
+      request = "launch",
+      program = "/repo/server.js",
+    })
+    H.init_session("s1")
+
+    local status = session.current_status()
+    assert.equals("running", status.state)
+    assert.equals("Debug API", status.profile)
+    assert.equals("launch", status.request)
+    assert.equals("/repo/server.js", status.target)
+  end)
+
+  it("5.26d current_status derives paused location from observed current frame", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.stop_at("s1", 1, 10, "breakpoint", {
+      source = { path = "/repo/src/auth.js" },
+      line = 18,
+    })
+
+    local status = session.current_status()
+    assert.equals("paused", status.state)
+    assert.equals("PAUSED", status.label)
+    assert.equals("@ auth.js:18", status.location)
+  end)
+
+  it("5.26e continued status clears paused location", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.stop_at("s1", 1, 10, "breakpoint", {
+      source = { path = "/repo/src/auth.js" },
+      line = 18,
+    })
+    H.continue("s1", 1)
+
+    local status = session.current_status()
+    assert.equals("running", status.state)
+    assert.is_nil(status.location)
+  end)
+
+  it("5.26f terminated session retains last display metadata as stopped", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1", true, {
+      name = "Remote-Docker",
+      host = "192.168.1.50",
+    })
+    H.init_session("s1")
+    H.terminate("s1")
+    H.flush_timers()
+
+    local status = session.current_status()
+    assert.equals("stopped", status.state)
+    assert.equals("STOPPED", status.label)
+    assert.equals("Remote-Docker", status.profile)
+    assert.equals("192.168.1.50", status.connection)
+  end)
+
+  it("5.26g new session replaces stopped metadata", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("old", true, {
+      name = "Remote-Docker",
+      host = "192.168.1.50",
+      processId = 12345,
+    })
+    H.init_session("old")
+    H.terminate("old")
+    H.flush_timers()
+
+    H.start_session("new", false, {
+      name = "Debug API",
+      program = "/repo/server.js",
+    })
+    H.init_session("new")
+
+    local status = session.current_status()
+    assert.equals("running", status.state)
+    assert.equals("Debug API", status.profile)
+    assert.equals("/repo/server.js", status.target)
+    assert.is_nil(status.connection)
+    assert.is_nil(status.pid)
+  end)
+
+  it("5.26h current_status returns a fresh copy", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1", false, { name = "Debug API" })
+    H.init_session("s1")
+
+    local one = session.current_status()
+    one.state = "mutated"
+    one.profile = "mutated"
+
+    local two = session.current_status()
+    assert.equals("running", two.state)
+    assert.equals("Debug API", two.profile)
+  end)
+
+  it("5.26i missing paused location does not trigger DAP requests", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.stop_at("s1", 1, 10)
+
+    local status = session.current_status()
+    assert.equals("paused", status.state)
+    assert.is_nil(status.location)
+    assert.equals(0, H.request_count("s1"))
+  end)
+
 end)

@@ -52,5 +52,17 @@
 ---@field termination_timer any|nil         -- vim.defer_fn timer handle
 ---@field init_timeout_timer any|nil        -- init-timeout timer handle
 ---@field is_attach boolean                 -- true when session started via attach
+---@field status dapper.SessionStatus       -- display-oriented focused-session snapshot
+
+---@class dapper.SessionStatus
+---@field state "idle"|"running"|"paused"|"stopped"
+---@field label "IDLE"|"RUNNING"|"PAUSED"|"STOPPED"
+---@field profile string|nil
+---@field request string|nil
+---@field target string|nil
+---@field connection string|nil
+---@field pid string|number|nil
+---@field location string|nil
+---@field reason string|nil
 
 return {}

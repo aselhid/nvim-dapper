@@ -810,4 +810,152 @@ describe("panel.main", function()
     local b = require("nvim-dapper.panel.main")
     assert.equals(a, b)
   end)
+
+  -- ── 12.17 Debug statusline ─────────────────────────────────────────────
+
+  it("12.17.1 single-split panel replaces scratch statusline with idle status", function()
+    panel.register_view(make_spec("a"))
+    panel.open()
+
+    local statusline = vim.wo[panel.get_win()].statusline
+    assert.is_truthy(statusline:find("%%#DapperPanelActiveView#IDLE%%*", 1, false))
+    assert.is_truthy(statusline:find("IDLE", 1, true))
+    assert.is_nil(statusline:find("[Scratch]", 1, true))
+  end)
+
+  it("12.17.2 wide layout renders status only on leftmost split", function()
+    panel._reset()
+    panel.setup({ placement = "bottom", height = 10, splits = {
+      { view = "variables" },
+      { view = "console" },
+    } })
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("console"))
+    panel.open()
+
+    H.start_session("s1", true, {
+      name = "Remote-Docker",
+      host = "192.168.1.50",
+    })
+    H.init_session("s1")
+
+    assert.is_truthy(vim.wo[panel.split_win(1)].statusline:find(
+      "● RUNNING | Profile: Remote-Docker (✈ 192.168.1.50)",
+      1,
+      true
+    ))
+    assert.equals(" ", vim.wo[panel.split_win(2)].statusline)
+    assert.is_nil(vim.wo[panel.split_win(1)].statusline:find("[Scratch]", 1, true))
+    assert.is_nil(vim.wo[panel.split_win(2)].statusline:find("[Scratch]", 1, true))
+  end)
+
+  it("12.17.3 tall layout renders status only on bottom-most split", function()
+    panel._reset()
+    panel.setup({ placement = "right", width = 30, splits = {
+      { view = "variables" },
+      { view = "console" },
+    } })
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("console"))
+    panel.open()
+
+    H.start_session("s1", false, { name = "Remote-Docker" })
+    H.init_session("s1")
+
+    assert.equals(" ", vim.wo[panel.split_win(1)].statusline)
+    assert.is_truthy(vim.wo[panel.split_win(2)].statusline:find("● RUNNING", 1, true))
+    assert.is_truthy(vim.wo[panel.split_win(2)].statusline:find("Profile: Remote-Docker", 1, true))
+  end)
+
+  it("12.17.4 paused status renders source location", function()
+    panel.register_view(make_spec("a"))
+    panel.open()
+
+    H.start_session("s1", true, { name = "Remote-Docker" })
+    H.init_session("s1")
+    H.stop_at("s1", 1, 10, "breakpoint", {
+      source = { path = "/repo/src/auth.js" },
+      line = 18,
+    })
+
+    assert.is_truthy(vim.wo[panel.get_win()].statusline:find(
+      "⏸ PAUSED @ auth.js:18 | Profile: Remote-Docker",
+      1,
+      true
+    ))
+  end)
+
+  it("12.17.5 pid is preferred over connection detail", function()
+    panel.register_view(make_spec("a"))
+    panel.open()
+
+    H.start_session("s1", true, {
+      name = "Node API",
+      host = "localhost",
+      port = 9229,
+      processId = 12345,
+    })
+    H.init_session("s1")
+
+    local statusline = vim.wo[panel.get_win()].statusline
+    assert.is_truthy(statusline:find("● RUNNING | Profile: Node API (PID: 12345)", 1, true))
+    assert.is_nil(statusline:find("localhost:9229", 1, true))
+  end)
+
+  it("12.17.6 stopped status retains last profile", function()
+    panel.register_view(make_spec("a"))
+    panel.open()
+
+    H.start_session("s1", true, { name = "Remote-Docker" })
+    H.init_session("s1")
+    H.terminate("s1")
+    H.flush_timers()
+
+    assert.is_truthy(vim.wo[panel.get_win()].statusline:find(
+      "✕ STOPPED | Profile: Remote-Docker",
+      1,
+      true
+    ))
+  end)
+
+  it("12.17.7 session event refreshes carrier and keeps non-carriers blank synchronously", function()
+    panel._reset()
+    panel.setup({ splits = {
+      { view = "variables" },
+      { view = "console" },
+    } })
+    panel.register_view(make_spec("variables"))
+    panel.register_view(make_spec("console"))
+    panel.open()
+
+    H.start_session("s1", false, { name = "Debug API" })
+    H.init_session("s1")
+    assert.is_truthy(vim.wo[panel.split_win(1)].statusline:find("● RUNNING", 1, true))
+
+    H.stop_at("s1", 1, 10, "breakpoint", {
+      source = { path = "/repo/src/auth.js" },
+      line = 18,
+    })
+
+    assert.is_truthy(vim.wo[panel.split_win(1)].statusline:find("⏸ PAUSED @ auth.js:18", 1, true))
+    assert.equals(" ", vim.wo[panel.split_win(2)].statusline)
+  end)
+
+  it("12.17.8 debug statusline preserves winbar switcher", function()
+    panel.register_view(make_spec("a", "Alpha"))
+    panel.register_view(make_spec("b", "Beta"))
+    panel.open()
+    panel.show_view("b")
+
+    H.start_session("s1", false, { name = "Debug API" })
+    H.init_session("s1")
+
+    local win = panel.get_win()
+    local wb = vim.wo[win].winbar
+    assert.is_truthy(vim.wo[win].statusline:find("%%#DapperPanelActiveView#● RUNNING", 1, false))
+    assert.is_truthy(wb:find("Alpha", 1, true))
+    assert.is_truthy(wb:find("Beta", 1, true))
+    assert.is_truthy(wb:find("%%#DapperPanelActiveView# Beta "))
+    assert.is_truthy(wb:find("_winbar_click", 1, true))
+  end)
 end)

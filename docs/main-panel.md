@@ -73,6 +73,37 @@ the panel opens, the call raises and closes any panel windows it created.
 Wide placements, `bottom` and `float`, arrange splits left-to-right. Tall
 placements, currently `right`, arrange splits top-to-bottom.
 
+## Debug Statusline
+
+Every open panel split receives a window-local `statusline`, replacing the
+default scratch-buffer presentation. Exactly one split is the debug status
+carrier:
+
+- wide layouts (`bottom` and `float`) use the leftmost split;
+- tall layouts (`right`) use the bottom-most split.
+
+The carrier renders `require("nvim-dapper.session").current_status()` with a
+compact format:
+
+```text
+IDLE
+● RUNNING | Profile: Remote-Docker (✈ 192.168.1.50)
+⏸ PAUSED @ auth.js:18 | Profile: Remote-Docker
+✕ STOPPED | Profile: Remote-Docker
+```
+
+Profile metadata is shown as `Profile: <name>`. When a process or target hint
+is available, it is rendered after the profile in parentheses, preferring
+`PID: <pid>` over `✈ <connection>` over target text. Non-carrier splits use a
+single-space local statusline so they render blank instead of falling back to
+the user's global statusline. The carrier uses `DapperPanelActiveView`, the
+same highlight group used by the active view label in the winbar.
+
+The panel refreshes all split statuslines after panel open, view lifecycle
+changes, and synchronously when the panel's `main-panel` session subscription
+receives a session event. Winbars remain split-scoped and continue to own view
+switching and active-view highlighting.
+
 ## View Registration
 
 ```lua

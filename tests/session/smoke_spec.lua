@@ -155,6 +155,13 @@ describe("Smoke test: vscode-js-debug", function()
       skip_locally("session_started not received within 10s — adapter may not have started")
     end
     assert.is_not_nil(started)
+    local status = session_mgr.current_status()
+    assert.equals("running", status.state)
+    assert.equals("smoke-test", status.profile)
+    assert.is_truthy(
+      status.target and status.target:find("smoke_script.js", 1, true),
+      "expected status target to include smoke_script.js, got " .. tostring(status.target)
+    )
 
     -- Wait for stopped.
     local stopped = wait_for_event(recorded, "stopped", 10000)

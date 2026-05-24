@@ -119,11 +119,10 @@ end
 local function fire(side, event_name, session_obj, body, request_args, err)
   local tbl = mock_dap.listeners[side][event_name]
   if not tbl then return end
-  -- after.<command> (request-response) uses the four-arg shape; everything
-  -- else (after.event_*, before.<command>, before.event_*) uses the legacy
-  -- two-arg shape per nvim-dap's real dispatcher.
+  -- Request-response listeners use the four-arg shape; event listeners use
+  -- `(session, body)`.
   local is_event = event_name:sub(1, 6) == "event_"
-  local new_shape = (side == "after") and not is_event
+  local new_shape = not is_event
   for _, fn in pairs(tbl) do
     if new_shape then
       fn(session_obj, err, body, request_args)
@@ -216,13 +215,27 @@ end
 ---Register a new session and fire before.launch.
 ---@param id string  session id
 ---@param is_attach boolean|nil  true if attach-based
-function M.start_session(id, is_attach)
+---@param request_args table|nil
+function M.start_session(id, is_attach, request_args)
   local obj = make_session(id)
+  obj.config = request_args or {}
   session_objects[id] = obj
   session_thread_frames[id] = {}
 
   local side = is_attach and "attach" or "launch"
-  fire("before", side, obj, {})
+  fire("before", side, obj, nil, request_args or {})
+end
+
+---Create a session object without firing launch/attach listeners.
+---Used to exercise nvim-dap timing where initialized is observed before
+---the launch/attach request-response listener has populated metadata.
+---@param id string
+---@param config table|nil
+function M.create_session_without_start(id, config)
+  local obj = make_session(id)
+  obj.config = config or {}
+  session_objects[id] = obj
+  session_thread_frames[id] = {}
 end
 
 ---Fire after.event_initialized for session id.
@@ -237,7 +250,8 @@ end
 ---@param thread_id integer
 ---@param frame_id integer
 ---@param reason string|nil
-function M.stop_at(id, thread_id, frame_id, reason)
+---@param frame table|nil
+function M.stop_at(id, thread_id, frame_id, reason, frame)
   local obj = session_objects[id]
   assert(obj, "unknown session: " .. tostring(id))
 
@@ -246,7 +260,14 @@ function M.stop_at(id, thread_id, frame_id, reason)
 
   -- nvim-dap sets current_frame before after.event_stopped fires (in the
   -- pinned version).  The harness mirrors this.
-  obj.current_frame      = { id = frame_id, name = "frame-" .. frame_id }
+  frame = frame or {}
+  obj.current_frame      = {
+    id = frame_id,
+    name = frame.name or ("frame-" .. frame_id),
+    source = frame.source,
+    line = frame.line,
+    column = frame.column,
+  }
   obj.stopped_thread_id  = thread_id
   obj.threads[thread_id] = obj.threads[thread_id] or { id = thread_id, name = "T" .. thread_id }
   obj.threads[thread_id].stopped = true
@@ -310,10 +331,17 @@ function M.thread_exited(id, thread_id)
 end
 
 ---Simulate dap.up / dap.down: mutate current_frame then fire after.stackTrace.
-function M.move_frame(id, new_frame_id)
+function M.move_frame(id, new_frame_id, frame)
   local obj = session_objects[id]
   assert(obj, "unknown session: " .. tostring(id))
-  obj.current_frame = { id = new_frame_id, name = "frame-" .. new_frame_id }
+  frame = frame or {}
+  obj.current_frame = {
+    id = new_frame_id,
+    name = frame.name or ("frame-" .. new_frame_id),
+    source = frame.source,
+    line = frame.line,
+    column = frame.column,
+  }
   fire("after", "stackTrace", obj, {})
 end
 

@@ -19,6 +19,9 @@ local focused_session_id = nil
 ---@type table<string, function[]>
 local subscribers = {}
 
+---@type dapper.SessionStatus|nil
+local last_status = nil
+
 -- Map from session-object reference → generated session_id string.
 -- Allows listener callbacks (which receive the raw session table) to produce
 -- a stable, human-readable session_id without requiring nvim-dap internals.
@@ -63,7 +66,9 @@ end
 ---@return dapper.SessionId
 local function get_session_id(session)
   if type(session.id) == "string" or type(session.id) == "number" then
-    return tostring(session.id)
+    local sid = tostring(session.id)
+    session_obj_to_id[session] = sid
+    return sid
   end
   if session_obj_to_id[session] then
     return session_obj_to_id[session]
@@ -97,7 +102,94 @@ local function new_entry(session_id)
     termination_timer = nil,
     init_timeout_timer = nil,
     is_attach        = false,
+    status           = {
+      state = "idle",
+      label = "IDLE",
+    },
   }
+end
+
+---@param status dapper.SessionStatus|nil
+---@return dapper.SessionStatus
+local function copy_status(status)
+  local source = status or { state = "idle", label = "IDLE" }
+  local out = {}
+  for k, v in pairs(source) do out[k] = v end
+  return out
+end
+
+---@param state "idle"|"running"|"paused"|"stopped"
+---@return "IDLE"|"RUNNING"|"PAUSED"|"STOPPED"
+local function label_for_state(state)
+  if state == "running" then return "RUNNING" end
+  if state == "paused" then return "PAUSED" end
+  if state == "stopped" then return "STOPPED" end
+  return "IDLE"
+end
+
+---@param value any
+---@return string|nil
+local function display_string(value)
+  if value == nil or value == vim.NIL then return nil end
+  local s = tostring(value)
+  if s == "" then return nil end
+  return s
+end
+
+---@param args table|nil
+---@param is_attach boolean|nil
+---@return dapper.SessionStatus
+local function status_from_request(args, is_attach)
+  args = type(args) == "table" and args or {}
+  local body = type(args.arguments) == "table" and args.arguments
+    or type(args.configuration) == "table" and args.configuration
+    or args
+  local status = {
+    state = "running",
+    label = "RUNNING",
+    profile = display_string(body.name),
+    request = display_string(body.request) or display_string(args.command) or (is_attach and "attach" or "launch"),
+    target = display_string(body.program)
+      or display_string(body.url)
+      or display_string(body.cwd)
+      or display_string(body.processName),
+    pid = body.processId,
+  }
+
+  local host = display_string(body.host) or display_string(body.address)
+  local port = display_string(body.port)
+  if host and port then
+    status.connection = host .. ":" .. port
+  else
+    status.connection = host
+  end
+
+  return status
+end
+
+---@param source table|nil
+---@param line any
+---@return string|nil
+local function format_location(source, line)
+  if source == nil or line == nil then return nil end
+  local source_name = display_string(source.path) or display_string(source.name)
+  local line_text = display_string(line)
+  if not source_name or not line_text then return nil end
+  local basename = source_name:match("([^/\\]+)$") or source_name
+  return "@ " .. basename .. ":" .. line_text
+end
+
+---@param entry dapper.SessionEntry
+---@param state "idle"|"running"|"paused"|"stopped"
+local function set_entry_state(entry, state)
+  entry.status.state = state
+  entry.status.label = label_for_state(state)
+end
+
+---@param entry dapper.SessionEntry
+---@param frame table|nil
+local function update_status_location(entry, frame)
+  entry.status.location = frame and format_location(frame.source, frame.line) or nil
 end
 
 -- ─── dispatch (tasks 2.4 + 2.5) ─────────────────────────────────────────────
@@ -192,6 +284,16 @@ function M.is_running()
   return not M.is_paused()
 end
 
+---@return dapper.SessionStatus
+function M.current_status()
+  if focused_session_id then
+    local entry = sessions[focused_session_id]
+    if entry then return copy_status(entry.status) end
+  end
+  if last_status then return copy_status(last_status) end
+  return copy_status(nil)
+end
+
 -- ─── Subscribe / unsubscribe (task 2.3) ─────────────────────────────────────
 
 ---Register a handler under subscriber_id.  Multiple handlers under the same
@@ -254,6 +356,7 @@ local function maybe_emit_frame_changed(session_id, new_frame_id)
   if new_frame_id == entry.last_frame_id_seen then return end
   entry.frame_id = new_frame_id
   entry.last_frame_id_seen = new_frame_id
+  update_status_location(entry, find_session_obj(session_id) and find_session_obj(session_id).current_frame or nil)
   dispatch(events.make(events.FRAME_CHANGED, {
     session_id = session_id,
     thread_id  = entry.focused_thread_id,
@@ -275,6 +378,9 @@ local function handle_stopped(session_id, thread_id, frame_id, reason, raw_body)
   if not entry then return end
 
   entry.stopped_threads[thread_id] = true
+  set_entry_state(entry, "paused")
+  entry.status.reason = reason
+  update_status_location(entry, find_session_obj(session_id) and find_session_obj(session_id).current_frame or nil)
 
   local prev_focused = entry.focused_thread_id
 
@@ -366,6 +472,8 @@ local function handle_continued(session_id, thread_id, all_threads_continued, ra
     -- after.stackTrace does not fire.
     entry.frame_id = nil
   end
+  set_entry_state(entry, "running")
+  entry.status.location = nil
 
   -- When all threads continued, body.threadId is meaningless; emit nil so
   -- consumers can distinguish "one thread continued" from "all threads continued".
@@ -409,6 +517,8 @@ local function handle_thread_exited(session_id, thread_id)
   if next_thread == nil then
     entry.frame_id = nil
     entry.last_frame_id_seen = nil
+    set_entry_state(entry, "running")
+    entry.status.location = nil
   end
 
   -- add-stack-view §2.5: clear the previous thread's known-frame set.
@@ -454,6 +564,14 @@ local function fire_session_terminated(session_id)
 
   local was_focused = (session_id == focused_session_id)
   local prev_focused = focused_session_id
+  if was_focused then
+    local stopped = copy_status(entry.status)
+    stopped.state = "stopped"
+    stopped.label = "STOPPED"
+    stopped.location = nil
+    stopped.reason = reason
+    last_status = stopped
+  end
 
   -- Remove session entry before dispatch so pull accessors reflect terminated state.
   sessions[session_id] = nil
@@ -1014,12 +1132,21 @@ local function install_listeners()
       sessions[sid] = new_entry(sid)
     end
     sessions[sid].is_attach = is_attach or false
+    sessions[sid].status = status_from_request(body or session.config, is_attach)
+    sessions[sid].status.state = "running"
+    sessions[sid].status.label = "RUNNING"
+    last_status = nil
 
     -- Init-timeout timer (D4 adapter_failed / init_timeout).
     local timeout_ms = ((vim.g.dap_initialize_timeout_sec or 4) + 0.5) * 1000
     sessions[sid].init_timeout_timer = vim.defer_fn(function()
       local entry = sessions[sid]
       if not entry or entry.initialized then return end
+      local stopped = copy_status(entry.status)
+      stopped.state = "stopped"
+      stopped.label = "STOPPED"
+      stopped.reason = "init_timeout"
+      last_status = stopped
       dispatch(events.make(events.ADAPTER_FAILED, {
         session_id = sid,
         reason     = "init_timeout",
@@ -1028,12 +1155,12 @@ local function install_listeners()
     end, timeout_ms)
   end
 
-  dap.listeners.before.launch[LISTENER_KEY] = function(session, body)
-    on_before_start(session, body, false)
+  dap.listeners.before.launch[LISTENER_KEY] = function(session, _err, _body, request_args)
+    on_before_start(session, request_args, false)
   end
 
-  dap.listeners.before.attach[LISTENER_KEY] = function(session, body)
-    on_before_start(session, body, true)
+  dap.listeners.before.attach[LISTENER_KEY] = function(session, _err, _body, request_args)
+    on_before_start(session, request_args, true)
   end
 
   -- ── after.event_initialized: emit session_started (task 3.1) ─────────────
@@ -1047,6 +1174,12 @@ local function install_listeners()
 
     if entry.initialized then return end  -- idempotent
     entry.initialized = true
+    if session.config and not entry.status.profile and not entry.status.target
+       and not entry.status.connection and entry.status.pid == nil then
+      entry.status = status_from_request(session.config, entry.is_attach)
+    end
+    set_entry_state(entry, "running")
+    entry.status.location = nil
 
     -- Cancel init-timeout timer (the `initialized` flag above also makes the
     -- callback a no-op as a defence-in-depth guard, but stop/close releases
@@ -1132,6 +1265,11 @@ local function install_listeners()
         ),
         data       = body,
       }))
+      local stopped = copy_status(entry.status)
+      stopped.state = "stopped"
+      stopped.label = "STOPPED"
+      stopped.reason = "early_exit"
+      last_status = stopped
       sessions[sid] = nil
       return
     end
@@ -1255,6 +1393,11 @@ local function install_listeners()
         text       = "Connection closed before initialized event",
         data       = body,
       }))
+      local stopped = copy_status(entry.status)
+      stopped.state = "stopped"
+      stopped.label = "STOPPED"
+      stopped.reason = "connection_closed_pre_init"
+      last_status = stopped
       sessions[sid] = nil
       return
     end
@@ -1376,6 +1519,7 @@ function M._reset()
   end
   sessions = {}
   focused_session_id = nil
+  last_status = nil
   subscribers = {}
   session_obj_to_id = {}
   next_session_seq = 0
