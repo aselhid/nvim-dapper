@@ -63,6 +63,51 @@ describe("session-manager breakpoint delta", function()
     assert.equals(2, count)
   end)
 
+  it("setExceptionBreakpoints response updates exception filters and dispatches once", function()
+    H.start_session("s1")
+    H.set_session_capabilities("s1", {
+      exceptionBreakpointFilters = {
+        { filter = "caught", label = "Caught" },
+        { filter = "uncaught", label = "Uncaught", supportsCondition = true },
+      },
+    })
+    H.init_session("s1")
+    local before = #H.events_of_kind("breakpoint")
+
+    H.fire_set_exception_breakpoints_response("s1",
+      { filters = { "uncaught" } },
+      {}
+    )
+
+    local evts = H.events_of_kind("breakpoint")
+    assert.equals(before + 1, #evts)
+    assert.equals("s1", evts[#evts].session_id)
+
+    local filters = require("nvim-dapper.session").current_exception_filters()
+    local uncaught
+    for _, filter in ipairs(filters) do
+      if filter.filter_id == "uncaught" then uncaught = filter; break end
+    end
+    assert.is_truthy(uncaught)
+    assert.is_true(uncaught.enabled)
+  end)
+
+  it("seeds exception filters from the initialized listener session when dap.session is unavailable", function()
+    H.start_session("s1")
+    H.set_session_capabilities("s1", {
+      exceptionBreakpointFilters = {
+        { filter = "uncaught", label = "Uncaught" },
+      },
+    })
+    H.clear_active_session_accessor()
+
+    H.init_session("s1")
+
+    local filters = require("nvim-dapper.session").current_exception_filters()
+    assert.equals(1, #filters)
+    assert.equals("uncaught", filters[1].filter_id)
+  end)
+
   it("2.8 accessors return empty arrays before bootstrap completes", function()
     -- No session has started yet.
     local session = require("nvim-dapper.session")

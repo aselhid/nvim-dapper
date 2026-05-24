@@ -38,11 +38,29 @@ local session_singleton
 
 local function make_session()
   return {
+    capabilities = {},
     request = function(_self, command, args, cb)
       seq = seq + 1
       local call = { command = command, args = args, cb = cb, gen = seq }
       calls[#calls + 1] = call
       local queue = responses[command]
+      if queue and #queue > 0 then
+        local r = table.remove(queue, 1)
+        if cb then cb(r.err, r.body) end
+      end
+      return call
+    end,
+    set_exception_breakpoints = function(_self, filters, exception_options, cb)
+      seq = seq + 1
+      local call = {
+        command = "set_exception_breakpoints",
+        filters = filters,
+        exceptionOptions = exception_options,
+        cb = cb,
+        gen = seq,
+      }
+      calls[#calls + 1] = call
+      local queue = responses.set_exception_breakpoints
       if queue and #queue > 0 then
         local r = table.remove(queue, 1)
         if cb then cb(r.err, r.body) end
@@ -65,7 +83,11 @@ function M.install(opts)
   seq = 0
   responses = {}
   session_singleton = opts.active and make_session() or nil
+  if session_singleton and type(opts.capabilities) == "table" then
+    session_singleton.capabilities = opts.capabilities
+  end
   package.loaded["dap"] = {
+    defaults = opts.defaults or {},
     session = function() return session_singleton end,
   }
 end

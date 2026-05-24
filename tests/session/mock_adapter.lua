@@ -25,6 +25,9 @@ local function make_mock_dap()
       after  = {},
     },
   }
+  function d.session()
+    return d._active_session
+  end
   for _, side in ipairs({ "before", "after" }) do
     for _, ev in ipairs({
       "event_initialized", "event_stopped", "event_continued", "event_exited",
@@ -51,10 +54,20 @@ local function make_session(id)
     current_frame = nil,
     stopped_thread_id = nil,
     threads       = {},   -- [thread_id] -> { id, stopped }
+    children      = {},
+    parent        = nil,
     -- Test helper: record DAP requests issued by the manager (should be zero).
     _requests     = {},
+    _exception_calls = {},
     request = function(self, command, args, cb)
       table.insert(self._requests, { command = command, args = args })
+      if cb then cb(nil, {}) end
+    end,
+    set_exception_breakpoints = function(self, filters, exception_options, cb)
+      table.insert(self._exception_calls, {
+        filters = filters,
+        exceptionOptions = exception_options,
+      })
       if cb then cb(nil, {}) end
     end,
   }
@@ -210,6 +223,19 @@ function M.request_count(session_id)
   return obj and #obj._requests or 0
 end
 
+---Return the count of session-local exception breakpoint helper calls.
+function M.exception_call_count(session_id)
+  local obj = session_objects[session_id]
+  return obj and #obj._exception_calls or 0
+end
+
+---Return the most recent session-local exception breakpoint helper call.
+function M.last_exception_call(session_id)
+  local obj = session_objects[session_id]
+  if not obj then return nil end
+  return obj._exception_calls[#obj._exception_calls]
+end
+
 -- ─── Session lifecycle helpers ────────────────────────────────────────────────
 
 ---Register a new session and fire before.launch.
@@ -220,10 +246,34 @@ function M.start_session(id, is_attach, request_args)
   local obj = make_session(id)
   obj.config = request_args or {}
   session_objects[id] = obj
+  mock_dap._active_session = obj
   session_thread_frames[id] = {}
 
   local side = is_attach and "attach" or "launch"
   fire("before", side, obj, nil, request_args or {})
+end
+
+---Set capabilities on an existing synthetic session.
+---@param id string
+---@param capabilities table
+function M.set_session_capabilities(id, capabilities)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  obj.capabilities = capabilities
+end
+
+---Make `require("dap").session()` return nil without removing the synthetic
+---session object used by listener dispatch.
+function M.clear_active_session_accessor()
+  mock_dap._active_session = nil
+end
+
+---Make `require("dap").session()` return an existing synthetic session.
+---@param id string
+function M.set_active_session(id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  mock_dap._active_session = obj
 end
 
 ---Create a session object without firing launch/attach listeners.
@@ -517,9 +567,18 @@ end
 ---Simulate a child session started via startDebugging.
 ---@param parent_id string
 ---@param child_id string
-function M.start_child_session(parent_id, child_id)
+---@param capabilities table|nil
+function M.start_child_session(parent_id, child_id, capabilities)
   -- Child sessions appear as a new before.launch + after.event_initialized.
   M.start_session(child_id, false)
+  local parent = session_objects[parent_id]
+  local child = session_objects[child_id]
+  assert(parent, "unknown parent session: " .. tostring(parent_id))
+  child.parent = parent
+  parent.children[child_id] = child
+  if capabilities then
+    child.capabilities = capabilities
+  end
   M.init_session(child_id)
 end
 

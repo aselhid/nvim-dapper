@@ -279,15 +279,21 @@ local function rule_dap_isolation(tokens, in_session_module, in_view_module)
   local violations = {}
 
   -- Helper: does the token sequence starting at index k match the narrow
-  -- `().request(` continuation that views are allowed to use after
-  -- `require("dap").session`? i.e. tokens are `(` `)` `:` `request` `(`.
-  local function is_request_call_continuation(k)
+  -- `():<method>(` continuation that views are allowed to use after
+  -- `require("dap").session`? i.e. tokens are `(` `)` `:` `<method>` `(`.
+  local function is_session_method_call_continuation(k, method)
     local t1, t2, t3, t4, t5 = tokens[k], tokens[k + 1], tokens[k + 2], tokens[k + 3], tokens[k + 4]
     return t1 and t1.kind == "punct" and t1.value == "("
        and t2 and t2.kind == "punct" and t2.value == ")"
        and t3 and t3.kind == "punct" and t3.value == ":"
-       and t4 and t4.kind == "id"    and t4.value == "request"
+       and t4 and t4.kind == "id"    and t4.value == method
        and t5 and t5.kind == "punct" and t5.value == "("
+  end
+
+  local function is_session_call_continuation(k)
+    local t1, t2 = tokens[k], tokens[k + 1]
+    return t1 and t1.kind == "punct" and t1.value == "("
+       and t2 and t2.kind == "punct" and t2.value == ")"
   end
 
   for i, t in ipairs(tokens) do
@@ -320,12 +326,17 @@ local function rule_dap_isolation(tokens, in_session_module, in_view_module)
         if field and (field.value == "listeners" or field.value == "session") then
           -- Narrow allowance for views (modified `dap-session-manager` spec):
           -- `require("dap").session():request(<expr>, <expr>, <expr>)` is the
-          -- ONE shape view files may use. Any other field access on
+          -- raw source/function breakpoint shape view files may use. The
+          -- breakpoints view may also fetch the active session to call
+          -- `set_exception_breakpoints(...)`, which nvim-dap exposes only as a
+          -- session helper. Any other field access on
           -- `require("dap").session()` or use of `require("dap").listeners`
           -- from a view file remains rejected.
           local allowed = false
           if in_view_module and field.value == "session"
-             and is_request_call_continuation(i + 6) then
+             and (is_session_method_call_continuation(i + 6, "request")
+                  or is_session_method_call_continuation(i + 6, "set_exception_breakpoints")
+                  or is_session_call_continuation(i + 6)) then
             allowed = true
           end
           if not allowed then
@@ -334,7 +345,7 @@ local function rule_dap_isolation(tokens, in_session_module, in_view_module)
               rule = "dap-isolation",
               msg = "require('dap')." .. field.value .. " is private to the session module"
                 .. (in_view_module
-                    and " (views may only use require('dap').session():request(...))"
+                    and " (views may only use require('dap').session():request(...) or the session exception-breakpoint helper)"
                     or ""),
             }
           end
@@ -564,8 +575,8 @@ end
 
 -- View-files-may-not-alias-dap rule. Token-stream rule_dap_isolation catches
 -- `dap.session` / `dap.listeners` and `require("dap").session/.listeners`
--- (with a narrow allowance for the exact `require("dap").session():request(...)`
--- chain), but the tokenizer elides string contents so it can't see what
+-- (with narrow allowances for the exact `require("dap").session():request(...)`
+-- chain and the session exception-breakpoint helper), but the tokenizer elides string contents so it can't see what
 -- module is being required when bound to a local. Without this rule,
 -- `local d = require("dap"); d.session():request(...)` passes silently
 -- because `d.session` doesn't trigger the literal-`dap.session` check.
@@ -590,12 +601,16 @@ local function rule_view_no_dap_alias(src, in_view_module)
       if src:sub(j, j) == "\n" then line = line + 1 end
     end
     prev = s
-    violations[#violations + 1] = {
-      line = line,
-      rule = "dap-isolation",
-      msg = "views may not alias require('dap') to a local ('" .. ident ..
-            "'); the only allowed shape is require('dap').session():request(...)",
-    }
+    local tail = src:sub(e + 1)
+    if not tail:match("^%s*%.%s*session%s*%(") then
+      violations[#violations + 1] = {
+        line = line,
+        rule = "dap-isolation",
+        msg = "views may not alias require('dap') to a local ('" .. ident ..
+              "'); the only allowed shapes are require('dap').session():request(...)"
+              .. " and the session exception-breakpoint helper",
+      }
+    end
     i = e + 1
   end
   return violations

@@ -988,6 +988,23 @@ local function project_set_exception_breakpoints_request(request_args)
       end
     end
   end
+  local exception_options = request_args and request_args.exceptionOptions or {}
+  for _, opt in ipairs(exception_options) do
+    local path = type(opt) == "table" and opt.path or nil
+    if type(path) == "table" then
+      for _, segment in ipairs(path) do
+        local names = type(segment) == "table" and segment.names or nil
+        if type(names) == "table" then
+          for _, name in ipairs(names) do
+            enabled_exception_filters[name] = true
+            if type(opt.condition) == "string" then
+              exception_filter_conditions[name] = opt.condition
+            end
+          end
+        end
+      end
+    end
+  end
 end
 
 dispatch_breakpoint = function()
@@ -1203,7 +1220,7 @@ local function install_listeners()
     -- event-loop tick (the "Push and pull are synchronised" invariant).
     reseed_source_breakpoints()
     reseed_function_breakpoints()
-    reseed_exception_filters()
+    reseed_exception_filters(session)
     dispatch_breakpoint()
   end
 
@@ -1466,7 +1483,7 @@ local function install_listeners()
       return
     end
     project_set_exception_breakpoints_request(request_args)
-    reseed_exception_filters()
+    reseed_exception_filters(session)
     dispatch_breakpoint()
   end
 

@@ -276,4 +276,138 @@ describe("breakpoints-view mutations", function()
     local _, in_flight = view._queue_depth()
     assert.is_true(in_flight)
   end)
+
+  it("uses the active session helper when enabling uncaught exceptions without mutating dap.defaults", function()
+    panel = fresh()
+    dap_stub.install({
+      active = true,
+      defaults = { fallback = { exception_breakpoints = { "caught" } } },
+      capabilities = {
+        exceptionBreakpointFilters = {
+          { filter = "caught", label = "Caught" },
+          { filter = "uncaught", label = "Uncaught", supportsCondition = true },
+        },
+      },
+    })
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.set_session_capabilities("s1", {
+      exceptionBreakpointFilters = {
+        { filter = "caught", label = "Caught" },
+        { filter = "uncaught", label = "Uncaught", supportsCondition = true },
+      },
+    })
+    H.init_session("s1")
+
+    local dap = require("dap")
+    local defaults_before = vim.deepcopy(dap.defaults)
+    local row = {
+      kind = "ex-filter",
+      filter = {
+        filter_id = "uncaught",
+        label = "Uncaught",
+        enabled = false,
+        supports_condition = true,
+      },
+    }
+
+    view.dispatch("toggle-enabled", { row = row })
+
+    assert.equals(1, dap_stub.count("set_exception_breakpoints"))
+    assert.equals(0, dap_stub.count("setExceptionBreakpoints"))
+    local helper_call = dap_stub.calls()[#dap_stub.calls()]
+    assert.same({ "uncaught" }, helper_call.filters)
+    assert.same(defaults_before, dap.defaults)
+  end)
+
+  it("arms child target sessions when the active js-debug session is a pwa-chrome root", function()
+    panel = fresh()
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+
+    local caps = {
+      exceptionBreakpointFilters = {
+        { filter = "all", label = "Caught Exceptions", supportsCondition = true },
+        { filter = "uncaught", label = "Uncaught Exceptions", supportsCondition = true },
+      },
+    }
+    H.start_session("root")
+    H.set_session_capabilities("root", caps)
+    H.init_session("root")
+    H.start_child_session("root", "target", caps)
+    H.set_active_session("root")
+
+    local row = {
+      kind = "ex-filter",
+      filter = {
+        filter_id = "all",
+        label = "Caught Exceptions",
+        enabled = false,
+        supports_condition = true,
+      },
+    }
+
+    view.dispatch("toggle-enabled", { row = row })
+
+    assert.equals(1, H.exception_call_count("root"))
+    assert.equals(1, H.exception_call_count("target"))
+    assert.same({ "all" }, H.last_exception_call("target").filters)
+  end)
+
+  it("queues an exception-filter mutation behind source mutations and drains after helper failure", function()
+    panel = fresh()
+    dap_stub.install({
+      active = true,
+      capabilities = {
+        exceptionBreakpointFilters = {
+          { filter = "uncaught", label = "Uncaught" },
+        },
+      },
+    })
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+    H.start_session("s1")
+    H.set_session_capabilities("s1", {
+      exceptionBreakpointFilters = {
+        { filter = "uncaught", label = "Uncaught" },
+      },
+    })
+    H.init_session("s1")
+    H.fire_set_breakpoints_response("s1",
+      { source = { path = "/tmp/a.ts" }, breakpoints = { { line = 10 }, { line = 20 } } },
+      { breakpoints = { { id = 1, verified = true, line = 10 }, { id = 2, verified = true, line = 20 } } }
+    )
+
+    local row1 = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 1, source_path = "/tmp/a.ts", line = 10, enabled = true },
+    }
+    local row2 = {
+      kind = "source-bp", path = "/tmp/a.ts",
+      bp = { id = 2, source_path = "/tmp/a.ts", line = 20, enabled = true },
+    }
+    local ex_row = {
+      kind = "ex-filter",
+      filter = { filter_id = "uncaught", label = "Uncaught", enabled = false },
+    }
+
+    local before = dap_stub.count("setBreakpoints")
+    view.dispatch("toggle-enabled", { row = row1 })
+    view.dispatch("toggle-enabled", { row = ex_row })
+    view.dispatch("toggle-enabled", { row = row2 })
+
+    assert.equals(before + 1, dap_stub.count("setBreakpoints"))
+    assert.equals(0, dap_stub.count("set_exception_breakpoints"))
+
+    assert.is_true(dap_stub.respond_pending("setBreakpoints", {}))
+    assert.equals(1, dap_stub.count("set_exception_breakpoints"))
+    assert.equals(before + 1, dap_stub.count("setBreakpoints"))
+
+    assert.is_true(dap_stub.respond_pending("set_exception_breakpoints", {}, "adapter rejected"))
+    assert.equals(before + 2, dap_stub.count("setBreakpoints"))
+  end)
 end)

@@ -6,9 +6,9 @@
 --- session manager's accessors — the view issues no DAP request to fetch
 --- the list. Three side-effecting human actions (`toggle-enabled`,
 --- `remove`, `edit-condition`) call `setBreakpoints` /
---- `setFunctionBreakpoints` / `setExceptionBreakpoints` to mutate
---- adapter state; per project.md §3.2 these are human tools — no
---- confirmation prompt is shown.
+--- `setFunctionBreakpoints` / the active session hierarchy's exception-
+--- breakpoint helpers to mutate adapter state; per project.md §3.2 these are
+--- human tools — no confirmation prompt is shown.
 ---
 --- Sections in tasks.md:
 ---   1.  Scaffolding & lint surface       (this file + siblings)
@@ -157,6 +157,61 @@ end
 local function enqueue_request(issue)
   pending_requests[#pending_requests + 1] = { issue = issue }
   drain_requests()
+end
+
+---@param active table
+---@return table
+local function root_of_session(active)
+  local root = active
+  local seen = {}
+  while type(root) == "table" and type(root.parent) == "table" and not seen[root] do
+    seen[root] = true
+    root = root.parent
+  end
+  return root
+end
+
+---@param active table
+---@return table[]
+local function collect_session_hierarchy(active)
+  local out = {}
+  local seen = {}
+  local function visit(session_obj)
+    if type(session_obj) ~= "table" or seen[session_obj] then return end
+    seen[session_obj] = true
+    out[#out + 1] = session_obj
+    if type(session_obj.children) == "table" then
+      for _, child in pairs(session_obj.children) do visit(child) end
+    end
+  end
+  visit(root_of_session(active))
+  return out
+end
+
+---@param active table
+---@param exception_options table[]
+---@return table[]
+local function collect_exception_sessions(active, exception_options)
+  local targets = {}
+  local rejected_options = false
+  for _, candidate in ipairs(collect_session_hierarchy(active)) do
+    local caps = type(candidate.capabilities) == "table" and candidate.capabilities or {}
+    if type(candidate.set_exception_breakpoints) == "function"
+       and type(caps.exceptionBreakpointFilters) == "table" then
+      if #exception_options > 0 and caps.supportsExceptionOptions ~= true then
+        rejected_options = true
+      else
+        targets[#targets + 1] = candidate
+      end
+    end
+  end
+  if #targets == 0 then
+    if rejected_options then
+      error("debug adapter does not support exception options")
+    end
+    error("debug adapter does not support exception breakpoints")
+  end
+  return targets
 end
 
 -- ─── Session-state probe ────────────────────────────────────────────────────
@@ -555,34 +610,61 @@ local function issue_ex_set(row, mutate)
     end
   end
   local ids = {}
-  local filter_options = {}
+  local exception_options = {}
   for _, f in ipairs(out_filters) do
     if f.enabled then
       ids[#ids + 1] = f.filter_id
       if type(f.condition) == "string" and f.condition ~= "" then
-        filter_options[#filter_options + 1] = { filterId = f.filter_id, condition = f.condition }
+        exception_options[#exception_options + 1] = {
+          path = { { names = { f.filter_id } } },
+          breakMode = "always",
+          condition = f.condition,
+        }
       end
     end
   end
   local gen = generation
   enqueue_request(function()
+    local completed = false
+    local function finish(req_err)
+      if completed then return end
+      completed = true
+      complete_request()
+      if gen ~= generation then return end
+      if req_err then
+        vim.notify(
+          string.format("[nvim-dapper.views.breakpoints] setExceptionBreakpoints failed: %s", tostring(req_err)),
+          vim.log.levels.WARN
+        )
+      end
+    end
+
     local ok, err = pcall(function()
-      require("dap").session():request("setExceptionBreakpoints", {
-        filters        = ids,
-        filterOptions  = (#filter_options > 0) and filter_options or nil,
-      }, function(req_err, _body)
-        complete_request()
-        if gen ~= generation then return end
-        if req_err then
-          vim.notify(
-            string.format("[nvim-dapper.views.breakpoints] setExceptionBreakpoints failed: %s", tostring(req_err)),
-            vim.log.levels.WARN
+      local active = require("dap").session()
+      if not active then
+        error("no active nvim-dap session")
+      end
+      local targets = collect_exception_sessions(active, exception_options)
+      local remaining = #targets
+      local first_err = nil
+      local function target_done(req_err)
+        if req_err and first_err == nil then first_err = req_err end
+        remaining = remaining - 1
+        if remaining == 0 then finish(first_err) end
+      end
+      for _, target in ipairs(targets) do
+        local target_ok, target_err = pcall(function()
+          target:set_exception_breakpoints(
+            ids,
+            (#exception_options > 0) and exception_options or nil,
+            function(req_err, _body) target_done(req_err) end
           )
-        end
-      end)
+        end)
+        if not target_ok then target_done(target_err) end
+      end
     end)
     if not ok then
-      complete_request()
+      finish()
       vim.notify(
         string.format("[nvim-dapper.views.breakpoints] setExceptionBreakpoints failed: %s", tostring(err)),
         vim.log.levels.ERROR

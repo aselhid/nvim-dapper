@@ -595,7 +595,8 @@ existing "Push and pull are synchronised" requirement).
 The "No UI, no DAP request orchestration" requirement is
 preserved: the manager only OBSERVES `dap.listeners` and does NOT
 issue any `setBreakpoints`/`setFunctionBreakpoints`/
-`setExceptionBreakpoints` request itself.
+`setExceptionBreakpoints` request itself, including when exception
+filter state changes are initiated by the breakpoints view.
 
 #### Scenario: event_breakpoint dispatches a breakpoint event with updated state
 - **WHEN** the adapter fires an `event_breakpoint` carrying a
@@ -612,6 +613,15 @@ issue any `setBreakpoints`/`setFunctionBreakpoints`/
 - **THEN** the manager replaces its tracked source breakpoints
   for `a.ts` with the response's payload
 - **AND** dispatches exactly one event with
+  `kind = "breakpoint"` and the focused session's `session_id`
+
+#### Scenario: setExceptionBreakpoints response updates exception filters
+- **WHEN** the manager observes a successful response to a
+  `setExceptionBreakpoints` request whose arguments enable the
+  `"uncaught"` exception filter
+- **THEN** `current_exception_filters()` reports the `"uncaught"` filter with
+  `enabled = true`
+- **AND** the manager dispatches exactly one event with
   `kind = "breakpoint"` and the focused session's `session_id`
 
 #### Scenario: Accessors return empty arrays before bootstrap completes
@@ -973,3 +983,4 @@ issue a DAP request solely to populate or improve the status snapshot.
   `location`
 - **AND** the manager does not issue a DAP request to fetch stack data for the
   status snapshot
+
