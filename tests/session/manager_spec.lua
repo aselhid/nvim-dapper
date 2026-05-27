@@ -290,6 +290,35 @@ describe("Session manager", function()
     assert.equals(2, mgr.current_thread())
   end)
 
+  it("5.9c2 focused-thread death moves current_frame to replacement stopped thread", function()
+    H.start_session("s1")
+    H.init_session("s1")
+
+    H.stop_at("s1", 1, 10)
+    H.stop_at("s1", 2, 20)
+
+    local mgr = require("nvim-dapper.session.manager")
+    local frame_seen_inside
+    mgr.subscribe("replacement-frame-test", function(e)
+      if e.kind == "frame_changed" then
+        frame_seen_inside = mgr.current_frame()
+      end
+    end)
+    local before = #H.recorded_events()
+
+    H.thread_exited("s1", 1)
+
+    local evs = H.recorded_events()
+    local new_evs = {}
+    for i = before + 1, #evs do table.insert(new_evs, evs[i]) end
+
+    assert.are.same({ "thread_changed", "frame_changed" }, kinds(new_evs))
+    assert.equals(2, mgr.current_thread())
+    assert.equals(20, mgr.current_frame())
+    assert.equals(20, new_evs[2].frame_id)
+    assert.equals(20, frame_seen_inside)
+  end)
+
   -- ── 5.9d: focused-thread death with no other stopped ────────────────────
 
   it("5.9d focused-thread death with no other stopped thread", function()
@@ -670,6 +699,41 @@ describe("Session manager", function()
     assert.equals("terminated", term[1].reason)
   end)
 
+  it("5.17e terminate request response completes termination immediately", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1", false, { name = "Debug API" })
+    H.init_session("s1")
+
+    H.terminate_request("s1")
+
+    local term = H.events_of_kind("session_terminated")
+    assert.equals(1, #term)
+    assert.equals("terminated", term[1].reason)
+    assert.is_nil(session.current_session())
+    local status = session.current_status()
+    assert.equals("stopped", status.state)
+    assert.equals("STOPPED", status.label)
+    assert.equals("Debug API", status.profile)
+  end)
+
+  it("5.17f raw session close completes stale disconnect timeout path", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("s1", false, { name = "Debug API" })
+    H.init_session("s1")
+
+    H.close_session("s1")
+    H.flush_timers()
+
+    local term = H.events_of_kind("session_terminated")
+    assert.equals(1, #term)
+    assert.equals("terminated", term[1].reason)
+    assert.is_nil(session.current_session())
+    local status = session.current_status()
+    assert.equals("stopped", status.state)
+    assert.equals("STOPPED", status.label)
+    assert.equals("Debug API", status.profile)
+  end)
+
   -- ── 5.18: child-session observation ─────────────────────────────────────
 
   it("5.18 child session started: session_started for child, no termination of parent", function()
@@ -830,6 +894,71 @@ describe("Session manager", function()
 
     local k = kinds(new_evs)
     assert.are.same({ "stopped" }, k)  -- no frame_changed: same frame as before continue
+  end)
+
+  it("5.22f continued without allThreadsContinued defaults to all threads continued", function()
+    local mgr = require("nvim-dapper.session.manager")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.stop_at("s1", 1, 10)
+    H.stop_at("s1", 2, 20)
+
+    local before = #H.recorded_events()
+    H.continue_with_body("s1", { threadId = 1 })
+
+    local evs = H.recorded_events()
+    local new_evs = {}
+    for i = before + 1, #evs do table.insert(new_evs, evs[i]) end
+
+    assert.are.same({ "continued" }, kinds(new_evs))
+    assert.is_nil(new_evs[1].thread_id)
+    assert.is_false(mgr.is_paused())
+    assert.is_nil(mgr.current_frame())
+
+    H.thread_exited("s1", 1)
+    assert.is_nil(mgr.current_thread())
+  end)
+
+  it("5.22g continued with explicit allThreadsContinued=false keeps other stopped threads", function()
+    local mgr = require("nvim-dapper.session.manager")
+    H.start_session("s1")
+    H.init_session("s1")
+    H.stop_at("s1", 1, 10)
+    H.stop_at("s1", 2, 20)
+
+    local before = #H.recorded_events()
+    H.continue_with_body("s1", { threadId = 1, allThreadsContinued = false })
+
+    local evs = H.recorded_events()
+    local new_evs = {}
+    for i = before + 1, #evs do table.insert(new_evs, evs[i]) end
+
+    assert.are.same({ "continued" }, kinds(new_evs))
+    assert.equals(1, new_evs[1].thread_id)
+
+    H.thread_exited("s1", 1)
+    assert.equals(2, mgr.current_thread())
+  end)
+
+  it("5.22h stopped without threadId dispatches safely without changing focus", function()
+    local mgr = require("nvim-dapper.session.manager")
+    H.start_session("s1")
+    H.init_session("s1")
+
+    local stopped
+    mgr.subscribe("threadless-stop-test", function(e)
+      if e.kind == "stopped" then stopped = e end
+    end)
+
+    assert.has_no.errors(function()
+      H.stop_with_body("s1", { reason = "pause" })
+    end)
+
+    assert.is_truthy(stopped)
+    assert.is_nil(stopped.thread_id)
+    assert.equals("pause", stopped.reason)
+    assert.is_nil(mgr.current_thread())
+    assert.is_nil(mgr.current_frame())
   end)
 
   -- ── 5.23: zero buffers / windows / namespaces ────────────────────────────
@@ -1068,6 +1197,68 @@ describe("Session manager", function()
     assert.equals("paused", status.state)
     assert.is_nil(status.location)
     assert.equals(0, H.request_count("s1"))
+  end)
+
+  it("5.26j focused child target uses root profile while running and paused", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("root", false, {
+      name = "Chrome Debug",
+      request = "launch",
+      url = "http://localhost:3000",
+    })
+    H.init_session("root")
+    H.start_child_session("root", "target", nil, {
+      name = "about:blank",
+      request = "launch",
+      url = "about:blank",
+    })
+
+    H.stop_at("target", 1, 10, "breakpoint", {
+      source = { path = "/repo/src/app.js" },
+      line = 18,
+    })
+
+    local paused = session.current_status()
+    assert.equals("paused", paused.state)
+    assert.equals("Chrome Debug", paused.profile)
+    assert.equals("@ app.js:18", paused.location)
+
+    H.continue("target", 1)
+
+    local running = session.current_status()
+    assert.equals("running", running.state)
+    assert.equals("Chrome Debug", running.profile)
+    assert.are_not.equal("about:blank", running.profile)
+  end)
+
+  it("5.26k root termination is visible while only an internal child remains", function()
+    local session = require("nvim-dapper.session")
+    H.start_session("root", false, {
+      name = "Chrome Debug",
+      request = "launch",
+      url = "http://localhost:3000",
+    })
+    H.init_session("root")
+    H.start_child_session("root", "target", nil, {
+      name = "about:blank",
+      request = "launch",
+      url = "about:blank",
+    })
+    H.stop_at("target", 1, 10)
+    H.continue("target", 1)
+
+    H.terminate("root")
+    H.flush_timers()
+
+    local status = session.current_status()
+    assert.equals("stopped", status.state)
+    assert.equals("STOPPED", status.label)
+    assert.equals("Chrome Debug", status.profile)
+  end)
+
+  it("5.27 dapper.SessionEventKind annotation includes breakpoint", function()
+    local lines = table.concat(vim.fn.readfile("lua/nvim-dapper/session/types.lua"), "\n")
+    assert.is_truthy(lines:find('---| "breakpoint"', 1, true))
   end)
 
 end)

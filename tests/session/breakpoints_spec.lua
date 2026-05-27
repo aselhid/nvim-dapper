@@ -151,4 +151,47 @@ describe("session-manager breakpoint delta", function()
     assert.is_true(#evts > before, "expected breakpoint event after session_terminated")
     assert.equals(vim.NIL, evts[#evts].session_id)
   end)
+
+  it("2.11 breakpoint accessors return fresh record tables", function()
+    local path = "/tmp/nvim-dapper-breakpoint-immutability.ts"
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(bufnr, path)
+    path = vim.api.nvim_buf_get_name(bufnr)
+
+    H.install_dap_breakpoints_stub({
+      [bufnr] = {
+        { id = 1, line = 10, enabled = true },
+      },
+    }, {
+      function_breakpoints = {
+        { id = 2, name = "main", enabled = true },
+      },
+    })
+
+    H.start_session("s1")
+    H.set_session_capabilities("s1", {
+      exceptionBreakpointFilters = {
+        { filter = "uncaught", label = "Uncaught" },
+      },
+    })
+    H.init_session("s1")
+    H.fire_set_exception_breakpoints_response("s1", { filters = { "uncaught" } }, {})
+
+    local session = require("nvim-dapper.session")
+
+    local source_bps = session.current_breakpoints()
+    assert.equals(1, #source_bps)
+    source_bps[1].line = 99
+    assert.equals(10, session.current_breakpoints()[1].line)
+
+    local fn_bps = session.current_function_breakpoints()
+    assert.equals(1, #fn_bps)
+    fn_bps[1].name = "changed"
+    assert.equals("main", session.current_function_breakpoints()[1].name)
+
+    local filters = session.current_exception_filters()
+    assert.equals(1, #filters)
+    filters[1].enabled = false
+    assert.is_true(session.current_exception_filters()[1].enabled)
+  end)
 end)

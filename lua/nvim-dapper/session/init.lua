@@ -17,6 +17,8 @@
 ---
 --- Handler contract:
 ---   Handlers run synchronously on nvim-dap's event-dispatch path (main thread).
+---   Handlers registered under one subscriber_id run FIFO. Ordering between
+---   different subscriber_id keys is intentionally unspecified.
 ---   Do NOT call blocking primitives (vim.fn.system, io.read, vim.wait with
 ---   non-zero timeout) from any function reachable from a handler.
 ---   See docs/contributing.md.

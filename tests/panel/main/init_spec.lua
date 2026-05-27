@@ -918,6 +918,69 @@ describe("panel.main", function()
     ))
   end)
 
+  it("12.17.6a terminate request response refreshes statusline to stopped", function()
+    panel.register_view(make_spec("a"))
+    panel.open()
+
+    H.start_session("s1", false, { name = "Debug API" })
+    H.init_session("s1")
+    assert.is_truthy(vim.wo[panel.get_win()].statusline:find("● RUNNING", 1, true))
+
+    H.terminate_request("s1")
+
+    assert.is_truthy(vim.wo[panel.get_win()].statusline:find(
+      "✕ STOPPED | Profile: Debug API",
+      1,
+      true
+    ))
+  end)
+
+  it("12.17.6a2 raw session close refreshes stale disconnect timeout statusline", function()
+    panel.register_view(make_spec("a"))
+    panel.open()
+
+    H.start_session("s1", false, { name = "Debug API" })
+    H.init_session("s1")
+    assert.is_truthy(vim.wo[panel.get_win()].statusline:find("● RUNNING", 1, true))
+
+    H.close_session("s1")
+    H.flush_timers()
+
+    assert.is_truthy(vim.wo[panel.get_win()].statusline:find(
+      "✕ STOPPED | Profile: Debug API",
+      1,
+      true
+    ))
+  end)
+
+  it("12.17.6b root termination refreshes child-target status to stopped root profile", function()
+    panel.register_view(make_spec("a"))
+    panel.open()
+
+    H.start_session("root", false, {
+      name = "Chrome Debug",
+      request = "launch",
+      url = "http://localhost:3000",
+    })
+    H.init_session("root")
+    H.start_child_session("root", "target", nil, {
+      name = "about:blank",
+      request = "launch",
+      url = "about:blank",
+    })
+    H.stop_at("target", 1, 10)
+    H.continue("target", 1)
+
+    H.terminate("root")
+    H.flush_timers()
+
+    assert.is_truthy(vim.wo[panel.get_win()].statusline:find(
+      "✕ STOPPED | Profile: Chrome Debug",
+      1,
+      true
+    ))
+  end)
+
   it("12.17.7 session event refreshes carrier and keeps non-carriers blank synchronously", function()
     panel._reset()
     panel.setup({ splits = {

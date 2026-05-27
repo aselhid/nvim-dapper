@@ -32,7 +32,7 @@ local function make_mock_dap()
     for _, ev in ipairs({
       "event_initialized", "event_stopped", "event_continued", "event_exited",
       "event_terminated", "event_thread", "event_output",
-      "stackTrace", "disconnect", "attach", "launch",
+      "stackTrace", "disconnect", "terminate", "attach", "launch",
       "event_breakpoint",
       "setBreakpoints", "setFunctionBreakpoints", "setExceptionBreakpoints",
     }) do
@@ -56,6 +56,8 @@ local function make_session(id)
     threads       = {},   -- [thread_id] -> { id, stopped }
     children      = {},
     parent        = nil,
+    on_close      = {},
+    closed        = false,
     -- Test helper: record DAP requests issued by the manager (should be zero).
     _requests     = {},
     _exception_calls = {},
@@ -347,6 +349,33 @@ function M.continue(id, thread_id)
   })
 end
 
+---Simulate event_continued with an exact body shape.
+---@param id string
+---@param body table
+function M.continue_with_body(id, body)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  body = body or {}
+
+  local thread_id = body.threadId
+  local all_threads = body.allThreadsContinued
+  if all_threads ~= false then
+    for _, t in pairs(obj.threads) do t.stopped = false end
+    obj.stopped_thread_id = nil
+    obj.current_frame = nil
+  elseif thread_id ~= nil then
+    if obj.threads[thread_id] then
+      obj.threads[thread_id].stopped = false
+    end
+    if obj.stopped_thread_id == thread_id then
+      obj.stopped_thread_id = nil
+      obj.current_frame = nil
+    end
+  end
+
+  fire("after", "event_continued", obj, body)
+end
+
 ---Simulate all threads continuing.
 function M.continue_all(id)
   local obj = session_objects[id]
@@ -360,6 +389,39 @@ function M.continue_all(id)
     threadId = 0,
     allThreadsContinued = true,
   })
+end
+
+---Simulate event_stopped with an exact body shape.
+---@param id string
+---@param body table
+---@param frame table|nil
+function M.stop_with_body(id, body, frame)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  body = body or {}
+  frame = frame or {}
+
+  local thread_id = body.threadId
+  if thread_id ~= nil then
+    local frame_id = frame.id or frame.frame_id
+    session_thread_frames[id] = session_thread_frames[id] or {}
+    session_thread_frames[id][thread_id] = frame_id
+    obj.current_frame = frame_id and {
+      id = frame_id,
+      name = frame.name or ("frame-" .. frame_id),
+      source = frame.source,
+      line = frame.line,
+      column = frame.column,
+    } or nil
+    obj.stopped_thread_id = thread_id
+    obj.threads[thread_id] = obj.threads[thread_id] or { id = thread_id, name = "T" .. thread_id }
+    obj.threads[thread_id].stopped = true
+  else
+    obj.stopped_thread_id = nil
+    obj.current_frame = nil
+  end
+
+  fire("after", "event_stopped", obj, body)
 end
 
 ---Simulate event_thread reason="started".
@@ -421,6 +483,24 @@ function M.disconnect(id)
   local obj = session_objects[id]
   assert(obj, "unknown session: " .. tostring(id))
   fire("after", "disconnect", obj, {})
+end
+
+---Simulate the response listener path used by dap.terminate().
+function M.terminate_request(id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  fire("after", "terminate", obj, {})
+end
+
+---Simulate nvim-dap closing a session without a response/event listener.
+function M.close_session(id)
+  local obj = session_objects[id]
+  assert(obj, "unknown session: " .. tostring(id))
+  obj.closed = true
+  for _, on_close in pairs(obj.on_close) do
+    on_close(obj)
+  end
+  obj.on_close = {}
 end
 
 ---Simulate output event.
@@ -568,17 +648,23 @@ end
 ---@param parent_id string
 ---@param child_id string
 ---@param capabilities table|nil
-function M.start_child_session(parent_id, child_id, capabilities)
-  -- Child sessions appear as a new before.launch + after.event_initialized.
-  M.start_session(child_id, false)
+---@param request_args table|nil
+function M.start_child_session(parent_id, child_id, capabilities, request_args)
   local parent = session_objects[parent_id]
-  local child = session_objects[child_id]
   assert(parent, "unknown parent session: " .. tostring(parent_id))
+  -- Child sessions appear as a new before.launch + after.event_initialized,
+  -- with the parent link already present on the session object.
+  local child = make_session(child_id)
+  child.config = request_args or {}
   child.parent = parent
+  session_objects[child_id] = child
+  mock_dap._active_session = child
+  session_thread_frames[child_id] = {}
   parent.children[child_id] = child
   if capabilities then
     child.capabilities = capabilities
   end
+  fire("before", "launch", child, nil, request_args or {})
   M.init_session(child_id)
 end
 

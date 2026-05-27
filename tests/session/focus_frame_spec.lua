@@ -92,6 +92,30 @@ describe("session-manager focus_frame + known-frame tracking", function()
     assert.equals(101, session.current_frame())  -- unchanged
   end)
 
+  it("2.8a overlapping thread ids in different sessions do not share known frames", function()
+    H.start_session("s1")
+    H.init_session("s1")
+    H.stop_at("s1", 1, 101)
+    H.fire_stack_trace_response(
+      "s1",
+      { threadId = 1, startFrame = 0, levels = 20 },
+      { stackFrames = { { id = 101 }, { id = 102 } } }
+    )
+
+    H.start_session("s2")
+    H.init_session("s2")
+    H.stop_at("s2", 1, 201)
+
+    local session = require("nvim-dapper.session")
+    local before = #H.events_of_kind("frame_changed")
+    local ok, err = pcall(session.focus_frame, 101)
+
+    assert.is_false(ok)
+    assert.is_truthy(tostring(err):find("not a known frame", 1, true))
+    assert.equals(before, #H.events_of_kind("frame_changed"))
+    assert.equals(201, session.current_frame())
+  end)
+
   it("2.9 focus_frame(nil) raises and emits no event", function()
     H.start_session("s1")
     H.init_session("s1")

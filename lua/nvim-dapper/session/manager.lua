@@ -22,6 +22,9 @@ local subscribers = {}
 ---@type dapper.SessionStatus|nil
 local last_status = nil
 
+---@type dapper.SessionId|nil
+local last_status_root_id = nil
+
 -- Map from session-object reference → generated session_id string.
 -- Allows listener callbacks (which receive the raw session table) to produce
 -- a stable, human-readable session_id without requiring nvim-dap internals.
@@ -92,10 +95,15 @@ end
 local function new_entry(session_id)
   return {
     session_id       = session_id,
+    parent_session_id = nil,
+    root_session_id = session_id,
+    is_child_session = false,
     focused_thread_id = nil,
     frame_id         = nil,
     last_frame_id_seen = false,
     stopped_threads  = {},
+    stopped_thread_frames = {},
+    stopped_thread_frame_details = {},
     initialized      = false,
     terminated_paths = {},
     exit_code        = nil,
@@ -115,6 +123,14 @@ local function copy_status(status)
   local source = status or { state = "idle", label = "IDLE" }
   local out = {}
   for k, v in pairs(source) do out[k] = v end
+  return out
+end
+
+---@param record table
+---@return table
+local function copy_record(record)
+  local out = {}
+  for k, v in pairs(record) do out[k] = v end
   return out
 end
 
@@ -190,6 +206,75 @@ end
 ---@param frame table|nil
 local function update_status_location(entry, frame)
   entry.status.location = frame and format_location(frame.source, frame.line) or nil
+end
+
+---@param session_id dapper.SessionId
+---@return table|nil
+local function current_frame_for_session(session_id)
+  local obj = find_session_obj(session_id)
+  return obj and obj.current_frame or nil
+end
+
+---@param entry dapper.SessionEntry
+---@param thread_id integer|nil
+---@param frame_id integer|nil
+---@param frame table|nil
+local function remember_stopped_frame(entry, thread_id, frame_id, frame)
+  if thread_id == nil then return end
+  entry.stopped_thread_frames[thread_id] = frame_id
+  entry.stopped_thread_frame_details[thread_id] = frame and copy_record(frame) or nil
+end
+
+---@param entry dapper.SessionEntry
+---@param thread_id integer|nil
+local function forget_stopped_frame(entry, thread_id)
+  if thread_id == nil then return end
+  entry.stopped_thread_frames[thread_id] = nil
+  entry.stopped_thread_frame_details[thread_id] = nil
+end
+
+---@param session table|nil
+---@param entry dapper.SessionEntry
+local function update_entry_hierarchy(session, entry)
+  if type(session) ~= "table" or type(session.parent) ~= "table" then
+    entry.parent_session_id = nil
+    entry.root_session_id = entry.session_id
+    entry.is_child_session = false
+    return
+  end
+
+  local parent_id = get_session_id(session.parent)
+  local parent_entry = sessions[parent_id]
+  entry.parent_session_id = parent_id
+  entry.root_session_id = parent_entry and parent_entry.root_session_id or parent_id
+  entry.is_child_session = true
+end
+
+---@param entry dapper.SessionEntry
+---@return dapper.SessionStatus
+local function status_for_entry(entry)
+  local out = copy_status(entry.status)
+  local root_entry = entry.root_session_id and sessions[entry.root_session_id] or nil
+  if root_entry and root_entry ~= entry then
+    local root_status = root_entry.status
+    out.profile = root_status.profile
+    out.request = root_status.request
+    out.target = root_status.target
+    out.connection = root_status.connection
+    out.pid = root_status.pid
+  end
+  return out
+end
+
+---@param excluding_session_id dapper.SessionId|nil
+---@return boolean
+local function has_live_top_level_session(excluding_session_id)
+  for sid, entry in pairs(sessions) do
+    if sid ~= excluding_session_id and not entry.is_child_session then
+      return true
+    end
+  end
+  return false
 end
 
 -- ─── dispatch (tasks 2.4 + 2.5) ─────────────────────────────────────────────
@@ -288,7 +373,14 @@ end
 function M.current_status()
   if focused_session_id then
     local entry = sessions[focused_session_id]
-    if entry then return copy_status(entry.status) end
+    if entry then
+      if last_status and last_status_root_id
+         and entry.root_session_id == last_status_root_id
+         and not has_live_top_level_session(nil) then
+        return copy_status(last_status)
+      end
+      return status_for_entry(entry)
+    end
   end
   if last_status then return copy_status(last_status) end
   return copy_status(nil)
@@ -297,7 +389,8 @@ end
 -- ─── Subscribe / unsubscribe (task 2.3) ─────────────────────────────────────
 
 ---Register a handler under subscriber_id.  Multiple handlers under the same
----subscriber_id are allowed; unsubscribe removes all of them atomically.
+---subscriber_id are invoked FIFO. Cross-subscriber ordering is unspecified;
+---unsubscribe removes every handler under the id atomically.
 ---@param subscriber_id string  non-empty caller-chosen key, e.g. "variables-view"
 ---@param handler fun(event: dapper.SessionEvent)
 function M.subscribe(subscriber_id, handler)
@@ -377,10 +470,25 @@ local function handle_stopped(session_id, thread_id, frame_id, reason, raw_body)
   local entry = sessions[session_id]
   if not entry then return end
 
+  if thread_id == nil then
+    set_entry_state(entry, "paused")
+    entry.status.reason = reason
+    dispatch(events.make(events.STOPPED, {
+      session_id = session_id,
+      thread_id  = nil,
+      frame_id   = nil,
+      reason     = reason,
+      data       = raw_body,
+    }))
+    return
+  end
+
+  local frame = current_frame_for_session(session_id)
   entry.stopped_threads[thread_id] = true
+  remember_stopped_frame(entry, thread_id, frame_id, frame)
   set_entry_state(entry, "paused")
   entry.status.reason = reason
-  update_status_location(entry, find_session_obj(session_id) and find_session_obj(session_id).current_frame or nil)
+  update_status_location(entry, frame)
 
   local prev_focused = entry.focused_thread_id
 
@@ -436,7 +544,7 @@ local function handle_stopped(session_id, thread_id, frame_id, reason, raw_body)
     -- add-stack-view §2.5: clear the previous thread's known-frame set
     -- before dispatching so a `focus_frame` validation inside the
     -- thread_changed handler cannot satisfy against the wrong thread.
-    clear_known_frames_for_thread(prev_focused)
+    clear_known_frames_for_thread(session_id, prev_focused)
     dispatch(events.make(events.THREAD_CHANGED, {
       session_id        = session_id,
       thread_id         = thread_id,
@@ -461,8 +569,11 @@ local function handle_continued(session_id, thread_id, all_threads_continued, ra
 
   if all_threads_continued then
     entry.stopped_threads = {}
-  else
+    entry.stopped_thread_frames = {}
+    entry.stopped_thread_frame_details = {}
+  elseif thread_id ~= nil then
     entry.stopped_threads[thread_id] = nil
+    forget_stopped_frame(entry, thread_id)
   end
 
   if entry.focused_thread_id == thread_id or all_threads_continued then
@@ -474,12 +585,15 @@ local function handle_continued(session_id, thread_id, all_threads_continued, ra
   end
   set_entry_state(entry, "running")
   entry.status.location = nil
+  entry.status.reason = nil
 
   -- When all threads continued, body.threadId is meaningless; emit nil so
   -- consumers can distinguish "one thread continued" from "all threads continued".
+  local continued_thread_id = thread_id
+  if all_threads_continued then continued_thread_id = nil end
   dispatch(events.make(events.CONTINUED, {
     session_id = session_id,
-    thread_id  = all_threads_continued and nil or thread_id,
+    thread_id  = continued_thread_id,
     data       = raw_body,
   }))
   -- No backup frame_changed check needed after continued: entry.frame_id is nil
@@ -496,6 +610,7 @@ local function handle_thread_exited(session_id, thread_id)
   if not entry then return end
 
   entry.stopped_threads[thread_id] = nil
+  forget_stopped_frame(entry, thread_id)
 
   if entry.focused_thread_id ~= thread_id then
     -- Non-focused thread death is silent.
@@ -519,10 +634,16 @@ local function handle_thread_exited(session_id, thread_id)
     entry.last_frame_id_seen = nil
     set_entry_state(entry, "running")
     entry.status.location = nil
+    entry.status.reason = nil
+  else
+    entry.frame_id = entry.stopped_thread_frames[next_thread]
+    entry.last_frame_id_seen = entry.frame_id
+    set_entry_state(entry, "paused")
+    update_status_location(entry, entry.stopped_thread_frame_details[next_thread])
   end
 
   -- add-stack-view §2.5: clear the previous thread's known-frame set.
-  clear_known_frames_for_thread(prev_focused)
+  clear_known_frames_for_thread(session_id, prev_focused)
   dispatch(events.make(events.THREAD_CHANGED, {
     session_id         = session_id,
     thread_id          = next_thread,
@@ -564,13 +685,16 @@ local function fire_session_terminated(session_id)
 
   local was_focused = (session_id == focused_session_id)
   local prev_focused = focused_session_id
-  if was_focused then
+  local root_terminated = not entry.is_child_session
+  local no_other_top_level = root_terminated and not has_live_top_level_session(session_id)
+  if was_focused or no_other_top_level then
     local stopped = copy_status(entry.status)
     stopped.state = "stopped"
     stopped.label = "STOPPED"
     stopped.location = nil
     stopped.reason = reason
     last_status = stopped
+    last_status_root_id = entry.root_session_id or session_id
   end
 
   -- Remove session entry before dispatch so pull accessors reflect terminated state.
@@ -589,11 +713,10 @@ local function fire_session_terminated(session_id)
   end
 
   -- add-stack-view §2.5: clear every per-thread known-frame set for
-  -- the terminating focused session before dispatching so handlers
-  -- inside the dispatch can rely on a clean slate.
-  if was_focused then
-    clear_all_known_frames()
-  end
+  -- the terminating session before dispatching so handlers inside the
+  -- dispatch can rely on that session's clean slate without disturbing
+  -- other live sessions.
+  clear_all_known_frames(session_id)
 
   dispatch(events.make(events.SESSION_TERMINATED, {
     session_id = session_id,
@@ -647,6 +770,47 @@ local function schedule_termination(session_id, path, exit_code)
   end, 50)
 end
 
+---Complete termination immediately for request paths where nvim-dap closes the
+---session after the response and no adapter event is guaranteed to follow.
+---@param session_id dapper.SessionId
+---@param path string  "exited" | "terminated"
+---@param exit_code integer|nil
+local function complete_termination_now(session_id, path, exit_code)
+  local entry = sessions[session_id]
+  if not entry then return end
+
+  entry.terminated_paths[path] = true
+  if exit_code then entry.exit_code = exit_code end
+
+  cancel_timer(entry.termination_timer)
+  entry.termination_timer = nil
+  fire_session_terminated(session_id)
+end
+
+---@param session table|nil
+---@param session_id dapper.SessionId
+local function attach_close_hook(session, session_id)
+  if type(session) ~= "table" or type(session.on_close) ~= "table" then return end
+  if session.on_close[LISTENER_KEY] ~= nil then return end
+
+  session.on_close[LISTENER_KEY] = function(closed_session)
+    local sid = session_id
+    if type(closed_session) == "table" then
+      sid = get_session_id(closed_session)
+    end
+    local function finish_closed_session()
+      local entry = sessions[sid]
+      if not entry or not entry.initialized then return end
+      schedule_termination(sid, "terminated", nil)
+    end
+    if vim.in_fast_event and vim.in_fast_event() then
+      vim.schedule(finish_closed_session)
+    else
+      finish_closed_session()
+    end
+  end
+end
+
 -- ─── Per-thread known-frame tracking (add-stack-view §2) ───────────────────
 --
 -- The manager observes `after.stackTrace` responses (under the same
@@ -656,23 +820,30 @@ end
 -- listener dispatches no event and issues no DAP request; it is pure
 -- observation.
 --
--- The set is keyed by thread_id (DAP `threadId` from the `stackTrace`
--- request args), with values `{ [frame_id] = true, ... }`. A paged
--- response accumulates frame ids into the existing set so a later
+-- The set is keyed by session_id and thread_id (DAP `threadId` from the
+-- `stackTrace` request args), with values `{ [frame_id] = true, ... }`.
+-- A paged response accumulates frame ids into the existing set so a later
 -- `focus_frame` against any previously-fetched frame still validates;
 -- the set is cleared per-thread on `thread_changed` (away from that
--- thread) and globally on `session_terminated` for the focused session.
+-- thread) and per-session on `session_terminated`.
 
----@type table<integer, table<integer, boolean>>   thread_id -> set of frame ids
+---@type table<dapper.SessionId, table<integer, table<integer, boolean>>>
 local known_frames = {}
 
-clear_known_frames_for_thread = function(thread_id)
+clear_known_frames_for_thread = function(session_id, thread_id)
   if thread_id == nil then return end
-  known_frames[thread_id] = nil
+  local by_thread = known_frames[session_id]
+  if not by_thread then return end
+  by_thread[thread_id] = nil
+  if next(by_thread) == nil then known_frames[session_id] = nil end
 end
 
-clear_all_known_frames = function()
-  known_frames = {}
+clear_all_known_frames = function(session_id)
+  if session_id == nil then
+    known_frames = {}
+    return
+  end
+  known_frames[session_id] = nil
 end
 
 -- ─── focus_frame mutator (add-stack-view §2) ───────────────────────────────
@@ -708,11 +879,11 @@ function M.focus_frame(frame_id)
   if entry.frame_id == frame_id then
     return  -- no-op per spec
   end
-  local known = known_frames[thread_id]
+  local known = known_frames[sid] and known_frames[sid][thread_id] or nil
   if known == nil or not known[frame_id] then
     error(string.format(
-      "[nvim-dapper.session.manager] focus_frame: frame_id %s is not a known frame for the focused thread %s",
-      tostring(frame_id), tostring(thread_id)
+      "[nvim-dapper.session.manager] focus_frame: frame_id %s is not a known frame for the focused session %s thread %s",
+      tostring(frame_id), tostring(sid), tostring(thread_id)
     ), 2)
   end
   -- Update state BEFORE dispatching, per "Push and pull are synchronised".
@@ -1085,7 +1256,7 @@ end
 function M.current_breakpoints()
   local out = {}
   for _, list in pairs(bp_by_path) do
-    for _, bp in ipairs(list) do out[#out + 1] = bp end
+    for _, bp in ipairs(list) do out[#out + 1] = copy_record(bp) end
   end
   return out
 end
@@ -1093,14 +1264,14 @@ end
 ---@return table[]
 function M.current_function_breakpoints()
   local out = {}
-  for _, bp in ipairs(fn_bps) do out[#out + 1] = bp end
+  for _, bp in ipairs(fn_bps) do out[#out + 1] = copy_record(bp) end
   return out
 end
 
 ---@return table[]
 function M.current_exception_filters()
   local out = {}
-  for _, f in pairs(exception_filters) do out[#out + 1] = f end
+  for _, f in pairs(exception_filters) do out[#out + 1] = copy_record(f) end
   table.sort(out, function(a, b)
     return tostring(a.filter_id) < tostring(b.filter_id)
   end)
@@ -1133,7 +1304,7 @@ local function install_listeners()
     for _, ev in ipairs({
       "event_initialized", "event_stopped", "event_continued", "event_exited",
       "event_terminated", "event_thread", "event_output",
-      "stackTrace", "disconnect", "attach",
+      "stackTrace", "disconnect", "terminate", "attach",
       "event_breakpoint",
       "setBreakpoints", "setFunctionBreakpoints", "setExceptionBreakpoints",
     }) do
@@ -1148,11 +1319,16 @@ local function install_listeners()
     if not sessions[sid] then
       sessions[sid] = new_entry(sid)
     end
+    attach_close_hook(session, sid)
+    update_entry_hierarchy(session, sessions[sid])
     sessions[sid].is_attach = is_attach or false
     sessions[sid].status = status_from_request(body or session.config, is_attach)
     sessions[sid].status.state = "running"
     sessions[sid].status.label = "RUNNING"
-    last_status = nil
+    if not sessions[sid].is_child_session then
+      last_status = nil
+      last_status_root_id = nil
+    end
 
     -- Init-timeout timer (D4 adapter_failed / init_timeout).
     local timeout_ms = ((vim.g.dap_initialize_timeout_sec or 4) + 0.5) * 1000
@@ -1188,6 +1364,8 @@ local function install_listeners()
       sessions[sid] = new_entry(sid)
     end
     local entry = sessions[sid]
+    attach_close_hook(session, sid)
+    update_entry_hierarchy(session, entry)
 
     if entry.initialized then return end  -- idempotent
     entry.initialized = true
@@ -1197,6 +1375,7 @@ local function install_listeners()
     end
     set_entry_state(entry, "running")
     entry.status.location = nil
+    entry.status.reason = nil
 
     -- Cancel init-timeout timer (the `initialized` flag above also makes the
     -- callback a no-op as a defence-in-depth guard, but stop/close releases
@@ -1258,7 +1437,7 @@ local function install_listeners()
     if not sessions[sid] then return end
 
     local thread_id          = body and body.threadId
-    local all_threads        = body and body.allThreadsContinued
+    local all_threads        = not (body and body.allThreadsContinued == false)
     handle_continued(sid, thread_id, all_threads, body)
   end
 
@@ -1301,6 +1480,22 @@ local function install_listeners()
     if not sessions[sid] then return end
 
     schedule_termination(sid, "terminated", nil)
+  end
+
+  -- ── after.terminate (DAP request response used by dap.terminate()) ────────
+
+  dap.listeners.after.terminate[LISTENER_KEY] = function(session, err, _body, _request_args)
+    local sid = get_session_id(session)
+    if not sessions[sid] then return end
+
+    if err ~= nil then
+      vim.notify(
+        "[nvim-dapper.session] terminate failed: " .. tostring(err.message or err),
+        vim.log.levels.WARN
+      )
+    end
+
+    complete_termination_now(sid, "terminated", nil)
   end
 
   -- ── after.event_thread (task 3.1 / D8) ───────────────────────────────────
@@ -1369,12 +1564,13 @@ local function install_listeners()
       -- is the responsibility of the *paged* response branch (below).
       set = {}
     else
-      set = known_frames[thread_id] or {}
+      set = (known_frames[sid] and known_frames[sid][thread_id]) or {}
     end
     for _, f in ipairs(frames) do
       if type(f) == "table" and f.id ~= nil then set[f.id] = true end
     end
-    known_frames[thread_id] = set
+    known_frames[sid] = known_frames[sid] or {}
+    known_frames[sid][thread_id] = set
   end
 
   -- ── after.disconnect (tasks 3.2 + 3.6 connection_closed_pre_init) ─────────
@@ -1537,6 +1733,7 @@ function M._reset()
   sessions = {}
   focused_session_id = nil
   last_status = nil
+  last_status_root_id = nil
   subscribers = {}
   session_obj_to_id = {}
   next_session_seq = 0
@@ -1551,8 +1748,9 @@ function M._reset()
 end
 
 ---PRIVATE. Test-only.
-function M._known_frames_for(thread_id)
-  return known_frames[thread_id]
+function M._known_frames_for(thread_id, session_id)
+  local sid = session_id or focused_session_id
+  return sid and known_frames[sid] and known_frames[sid][thread_id] or nil
 end
 
 ---Expose sessions table for testing (read-only intent).
