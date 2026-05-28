@@ -3,6 +3,7 @@
 local H = require("tests.session.mock_adapter")
 local dap_stub = require("tests.helpers.dap_stub")
 local reload_breakpoints = require("tests.helpers.reload_breakpoints")
+local source_session = require("tests.helpers.source_session")
 
 local function fresh()
   H.reset()
@@ -101,5 +102,33 @@ describe("breakpoints-view jump-to-source", function()
     assert.equals("dapper-console", vim.bo[console_buf].filetype)
     assert.equals(vim.fn.resolve(tmpfile),
                   vim.fn.resolve(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(fallback_win))))
+  end)
+
+  it("passes sourceReference function breakpoints to the DAP-aware source helper with session context", function()
+    panel = fresh()
+    dap_stub.install({ active = false })
+    tmpfile = tmp_source()
+    vim.cmd("edit " .. vim.fn.fnameescape(tmpfile))
+
+    view = require("nvim-dapper.views.breakpoints")
+    view.setup({})
+    panel.open("breakpoints")
+
+    local session = source_session.make("breakpoints-session", "breakpoint\nsource")
+    view.dispatch("jump-to-source", {
+      win = panel.get_win(),
+      session = session,
+      row = {
+        kind = "fn-bp",
+        bp = {
+          source = { path = "generated-breakpoint.js", sourceReference = 12 },
+          line = 2,
+        },
+      },
+    })
+
+    assert.equals(1, #session.calls)
+    assert.equals(12, session.calls[1].args.sourceReference)
+    assert.same({ "breakpoint", "source" }, vim.api.nvim_buf_get_lines(vim.api.nvim_get_current_buf(), 0, -1, false))
   end)
 end)

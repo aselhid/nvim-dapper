@@ -169,4 +169,35 @@ describe("view-conventions module", function()
       assert.equals(link, hl.link, group .. " not linked to " .. link)
     end
   end)
+
+  it("reruns default-link installation after ColorScheme", function()
+    local orig_cmd = vim.cmd
+    local commands = {}
+    vim.cmd = function(cmd)
+      commands[#commands + 1] = cmd
+      return orig_cmd(cmd)
+    end
+
+    vim.api.nvim_exec_autocmds("ColorScheme", {})
+
+    vim.cmd = orig_cmd
+    local saw_default_link = false
+    for _, cmd in ipairs(commands) do
+      if cmd == "hi default link DapperVariablesString String" then
+        saw_default_link = true
+        break
+      end
+    end
+    assert.is_true(saw_default_link)
+  end)
+
+  it("preserves an explicit colorscheme relink after ColorScheme", function()
+    vim.cmd("hi default link MyDapperString String")
+    vim.cmd("hi link DapperVariablesString MyDapperString")
+
+    vim.api.nvim_exec_autocmds("ColorScheme", {})
+
+    local hl = vim.api.nvim_get_hl(0, { name = "DapperVariablesString", link = true })
+    assert.equals("MyDapperString", hl.link)
+  end)
 end)

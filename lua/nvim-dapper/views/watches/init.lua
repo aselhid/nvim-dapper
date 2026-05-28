@@ -345,11 +345,11 @@ local function register_actions()
       )
       return
     end
-    local src, line, col
-    if node.source and type(node.source.path) == "string" then
-      src, line, col = node.source.path, node.line or 1, node.column or 1
+    local source, line, col
+    if type(node.source) == "table" then
+      source, line, col = node.source, node.line or 1, node.column or 1
     end
-    if src == nil then
+    if source == nil then
       vim.notify(
         "[nvim-dapper.views.watches] jump-to-source: no source location available",
         vim.log.levels.INFO
@@ -358,7 +358,12 @@ local function register_actions()
     end
     local panel_win = (ctx and ctx.win) or 0
     local target = navigation.resolve_target_window(panel_win, source_win_candidate)
-    navigation.open_source(target, panel_win, src, line, col or 1)
+    navigation.open_location(target, panel_win, {
+      source = source,
+      line = line,
+      column = col or 1,
+      session = navigation.source_session(ctx, node),
+    })
   end)
 
   -- §10 list-mutation actions. The full bodies (with vim.ui.input

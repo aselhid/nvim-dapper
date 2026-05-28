@@ -3,6 +3,7 @@
 local H = require("tests.session.mock_adapter")
 local dap_stub = require("tests.helpers.dap_stub")
 local reload_variables = require("tests.helpers.reload_variables")
+local source_session = require("tests.helpers.source_session")
 
 local function fresh()
   H.reset()
@@ -79,6 +80,22 @@ describe("variables-view jump-to-source (§11)", function()
     -- Use vim.fn.resolve to canonicalise around /var → /private/var on macOS.
     assert.equals(vim.fn.resolve(target),
                   vim.fn.resolve(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(cur))))
+  end)
+
+  it("passes sourceReference variables to the DAP-aware source helper with session context", function()
+    local session = source_session.make("vars-session", "generated\nvalue")
+
+    view.dispatch("jump-to-source", { win = panel.get_win(), session = session }, {
+      source = { path = "generated-vars.js", sourceReference = 42 },
+      line = 2,
+      column = 1,
+    })
+
+    assert.equals(1, #session.calls)
+    assert.equals("source", session.calls[1].command)
+    assert.equals(42, session.calls[1].args.sourceReference)
+    local buf = vim.api.nvim_get_current_buf()
+    assert.same({ "generated", "value" }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
   end)
 
   it("11.6 stored source window closed → falls back to first non-panel window", function()

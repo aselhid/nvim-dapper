@@ -329,18 +329,18 @@ local function register_actions()
     -- §11.2: extract source from the node. `node.source.path` + line/column
     -- are the canonical DAP fields; we tolerate the alternative shape where
     -- the variable carries `presentationHint` with a source location.
-    local src, line, col
+    local source, line, col
     if node then
-      if node.source and type(node.source.path) == "string" then
-        src, line, col = node.source.path, node.line or 1, node.column or 1
+      if type(node.source) == "table" then
+        source, line, col = node.source, node.line or 1, node.column or 1
       elseif node.presentationHint and node.presentationHint.source
-             and type(node.presentationHint.source.path) == "string" then
-        src  = node.presentationHint.source.path
+             and type(node.presentationHint.source) == "table" then
+        source = node.presentationHint.source
         line = node.presentationHint.line or 1
         col  = node.presentationHint.column or 1
       end
     end
-    if src == nil then
+    if source == nil then
       -- §11.4
       vim.notify(
         "[nvim-dapper.views.variables] jump-to-source: no source location available",
@@ -350,7 +350,12 @@ local function register_actions()
     end
     local panel_win = ctx.win or 0
     local target = navigation.resolve_target_window(panel_win, source_win_candidate)
-    navigation.open_source(target, panel_win, src, line, col or 1)
+    navigation.open_location(target, panel_win, {
+      source = source,
+      line = line,
+      column = col or 1,
+      session = navigation.source_session(ctx, node),
+    })
   end)
   actions.action("retry",     function(_ctx, node) fetch.retry(node)     end)
   actions.action("load-more", function(_ctx, node) fetch.load_more(node) end)

@@ -224,6 +224,18 @@ describe("stopped-frame source targeting", function()
     assert.equals(existing, package.loaded["dap"].defaults.fallback.switchbuf)
   end)
 
+  it("default top-level setup preserves a pre-existing adapter-specific switchbuf", function()
+    local existing = function() end
+    package.loaded["dap"].defaults = {
+      fallback = {},
+      debugpy = { switchbuf = existing },
+    }
+
+    require("nvim-dapper").setup({})
+
+    assert.equals(existing, package.loaded["dap"].defaults.debugpy.switchbuf)
+  end)
+
   it("managed top-level setup installs Dapper's nvim-dap fallback switchbuf function", function()
     package.loaded["dap"].defaults = { fallback = { switchbuf = "uselast" } }
 
@@ -234,6 +246,56 @@ describe("stopped-frame source targeting", function()
       targeting.switchbuf,
       package.loaded["dap"].defaults.fallback.switchbuf
     )
+  end)
+
+  it("managed setup installs and restores adapter-specific switchbuf scopes", function()
+    local adapter_switchbuf = function() end
+    package.loaded["dap"].defaults = {
+      fallback = { switchbuf = "uselast" },
+      debugpy = { switchbuf = adapter_switchbuf },
+    }
+
+    local dapper = require("nvim-dapper")
+    dapper.setup({ stopped_frame_source_targeting = true })
+
+    assert.equals(targeting.switchbuf, package.loaded["dap"].defaults.fallback.switchbuf)
+    assert.equals(targeting.switchbuf, package.loaded["dap"].defaults.debugpy.switchbuf)
+
+    dapper.setup({ stopped_frame_source_targeting = false })
+
+    assert.equals("uselast", package.loaded["dap"].defaults.fallback.switchbuf)
+    assert.equals(adapter_switchbuf, package.loaded["dap"].defaults.debugpy.switchbuf)
+  end)
+
+  it("disabling managed setup leaves user-mutated adapter scopes unchanged", function()
+    local adapter_switchbuf = function() end
+    local user_replacement = function() end
+    package.loaded["dap"].defaults = {
+      fallback = { switchbuf = "uselast" },
+      debugpy = { switchbuf = adapter_switchbuf },
+    }
+
+    local dapper = require("nvim-dapper")
+    dapper.setup({ stopped_frame_source_targeting = true })
+    package.loaded["dap"].defaults.debugpy.switchbuf = user_replacement
+    dapper.setup({ stopped_frame_source_targeting = false })
+
+    assert.equals(user_replacement, package.loaded["dap"].defaults.debugpy.switchbuf)
+    assert.equals("uselast", package.loaded["dap"].defaults.fallback.switchbuf)
+  end)
+
+  it("managed setup applies adapter-specific switchbuf for new session config types", function()
+    local adapter_switchbuf = function() end
+    package.loaded["dap"].defaults = { fallback = { switchbuf = "uselast" } }
+    package.loaded["dap"].listeners.on_session = {}
+
+    require("nvim-dapper").setup({ stopped_frame_source_targeting = true })
+    package.loaded["dap"].defaults.debugpy = { switchbuf = adapter_switchbuf }
+    for _, listener in pairs(package.loaded["dap"].listeners.on_session) do
+      listener(nil, { config = { type = "debugpy" } })
+    end
+
+    assert.equals(targeting.switchbuf, package.loaded["dap"].defaults.debugpy.switchbuf)
   end)
 
   it("managed setup does not raise when nvim-dap is not loaded yet", function()
@@ -255,6 +317,31 @@ describe("stopped-frame source targeting", function()
     package.loaded["dap"] = nil
 
     assert.is_true(ok, tostring(err))
+  end)
+
+  it("managed setup before dap load installs when dap becomes requireable later", function()
+    local saved_searchers = package.searchers
+    local saved_loaders = package.loaders
+    package.loaded["dap"] = nil
+    local failing_loaders = {
+      function(name)
+        return "\nno test loader for " .. tostring(name)
+      end,
+    }
+    package.searchers = failing_loaders
+    package.loaders = failing_loaders
+
+    targeting.setup({ enabled = true })
+
+    package.searchers = saved_searchers
+    package.loaders = saved_loaders
+    package.loaded["dap"] = {
+      defaults = { fallback = { switchbuf = "uselast" } },
+      listeners = { on_session = {} },
+    }
+    vim.api.nvim_exec_autocmds("User", { pattern = "DapperDapAvailable" })
+
+    assert.equals(targeting.switchbuf, package.loaded["dap"].defaults.fallback.switchbuf)
   end)
 
   it("disabling managed setup restores the prior nvim-dap fallback switchbuf", function()
@@ -288,5 +375,40 @@ describe("stopped-frame source targeting", function()
     assert.is_true(ok, tostring(err))
     assert.is_not_nil(notified)
     assert.equals(vim.log.levels.WARN, notified.level)
+  end)
+
+  it("switchbuf failure recovery still displays a valid requested buffer", function()
+    targeting.setup({ enabled = true })
+    local orig_open_buffer = require("nvim-dapper.views.source_navigation").open_buffer
+    require("nvim-dapper.views.source_navigation").open_buffer = function()
+      error("simulated target failure")
+    end
+    local notified = nil
+    local orig_notify = vim.notify
+    vim.notify = function(msg, level)
+      notified = { msg = msg, level = level }
+    end
+
+    local helper_win, helper_buf = make_dapper_window("dapper-console")
+    local repl_win, repl_buf = make_dapper_window("dap-repl")
+    vim.bo[repl_buf].filetype = "dap-repl"
+    local path = tmp_source()
+    local buf = source_buffer(path)
+    vim.api.nvim_set_current_win(helper_win)
+
+    targeting.switchbuf(buf, 2, 1)
+
+    require("nvim-dapper.views.source_navigation").open_buffer = orig_open_buffer
+    vim.notify = orig_notify
+
+    local target_win = vim.api.nvim_get_current_win()
+    assert.is_not_nil(notified)
+    assert.equals(vim.log.levels.WARN, notified.level)
+    assert.are_not.equals(helper_win, target_win)
+    assert.are_not.equals(repl_win, target_win)
+    assert.equals(helper_buf, vim.api.nvim_win_get_buf(helper_win))
+    assert.equals(repl_buf, vim.api.nvim_win_get_buf(repl_win))
+    assert.equals(buf, vim.api.nvim_win_get_buf(target_win))
+    assert.equals(2, vim.api.nvim_win_get_cursor(target_win)[1])
   end)
 end)

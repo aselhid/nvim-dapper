@@ -3,6 +3,7 @@
 local H = require("tests.session.mock_adapter")
 local dap_stub = require("tests.helpers.dap_stub")
 local reload_stack = require("tests.helpers.reload_stack")
+local source_session = require("tests.helpers.source_session")
 
 local function fresh()
   H.reset()
@@ -144,6 +145,38 @@ describe("stack-view jump-to-source / jump-to-frame", function()
     -- The current window is no longer the panel (we jumped to source).
     assert.is_not_equal(panel_win, vim.api.nvim_get_current_win())
     local _ = src_win
+  end)
+
+  it("passes sourceReference frame rows to the DAP-aware source helper with session context", function()
+    panel = fresh()
+    dap_stub.install({ active = true })
+    H.start_session("s1"); H.init_session("s1"); H.stop_at("s1", 10, 101)
+    vim.cmd("edit " .. vim.fn.fnameescape(tmp1))
+    view = require("nvim-dapper.views.stack")
+    view.setup({})
+    panel.open("stack")
+    flush_schedule()
+
+    local session = source_session.make("stack-session", "stack\nsource")
+    view.dispatch("jump-to-source", {
+      win = panel.get_win(),
+      session = session,
+      row = {
+        kind = "frame",
+        thread_id = 10,
+        frame = {
+          id = 101,
+          name = "generated",
+          source = { path = "generated-stack.js", sourceReference = 77 },
+          line = 2,
+          column = 1,
+        },
+      },
+    })
+
+    assert.equals(1, #session.calls)
+    assert.equals(77, session.calls[1].args.sourceReference)
+    assert.same({ "stack", "source" }, vim.api.nvim_buf_get_lines(vim.api.nvim_get_current_buf(), 0, -1, false))
   end)
 
   it("10.11 jump-to-source skips a console window during fallback target selection", function()

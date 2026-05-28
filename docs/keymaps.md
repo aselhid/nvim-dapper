@@ -138,10 +138,14 @@ require("nvim-dapper").setup({
 ```
 
 `continue`, `step_over`, `step_into`, and `step_out` remain thin calls to
-`nvim-dap`. The protection comes from Dapper's opt-in managed
-`dap.defaults.fallback.switchbuf` function. It reuses an eligible editing
-window for stopped source, including unopened source buffers, and opens a split
-only when no editing window is available.
+`nvim-dap`. The protection comes from Dapper's opt-in managed `switchbuf`
+policy. It reuses an eligible editing window for stopped source, including
+unopened source buffers, and opens a split only when no editing window is
+available. The managed policy covers `dap.defaults.fallback.switchbuf` and
+adapter-specific `dap.defaults.<type>.switchbuf` values for active sessions,
+then restores the prior values when disabled. If `nvim-dap` loads after
+`setup()`, Dapper keeps the opt-in pending and installs once `dap` is
+available.
 
 Plain `setup({})` does not change `dap.defaults.fallback.switchbuf`, so
 custom `nvim-dap` switchbuf strings or functions are preserved unless you

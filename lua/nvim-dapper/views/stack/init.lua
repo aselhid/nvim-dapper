@@ -262,9 +262,9 @@ local function resolve_row(ctx)
   return last_rows[line]
 end
 
-local function open_frame_source(row, panel_win)
+local function open_frame_source(row, panel_win, ctx)
   local f = row.frame
-  if f == nil or f.source == nil or type(f.source.path) ~= "string" then
+  if f == nil or type(f.source) ~= "table" then
     vim.notify(
       "[nvim-dapper.views.stack] jump-to-source: no source location for this frame",
       vim.log.levels.INFO
@@ -272,7 +272,12 @@ local function open_frame_source(row, panel_win)
     return
   end
   local target = navigation.resolve_target_window(panel_win, source_win_candidate)
-  navigation.open_source(target, panel_win, f.source.path, f.line or 1, f.column or 1)
+  navigation.open_location(target, panel_win, {
+    source = f.source,
+    line = f.line or 1,
+    column = f.column or 1,
+    session = navigation.source_session(ctx, f),
+  })
 end
 
 local function register_actions()
@@ -309,7 +314,7 @@ local function register_actions()
       )
       return
     end
-    open_frame_source(row, (ctx and ctx.win) or 0)
+    open_frame_source(row, (ctx and ctx.win) or 0, ctx)
   end)
 
   actions.action("retry", function(ctx, _node)

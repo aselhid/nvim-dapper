@@ -101,4 +101,9 @@ M.focus_frame = manager.focus_frame
 --- Intended for plugin reload / shutdown; re-requiring the module reinstalls.
 M.teardown = manager.teardown
 
+---Install or remove a raw nvim-dap on_session listener under `key`.
+---Intended for integration modules that need active-session timing without
+---directly mutating `dap.listeners` outside the session boundary.
+M.set_dap_on_session_listener = manager.set_dap_on_session_listener
+
 return M

@@ -771,13 +771,13 @@ local function register_actions()
       )
       return
     end
-    local src, line
+    local source, line
     if row.kind == "source-bp" then
-      src, line = row.bp.source_path, row.bp.line or 1
-    elseif row.kind == "fn-bp" and row.bp.source and type(row.bp.source.path) == "string" then
-      src, line = row.bp.source.path, row.bp.line or 1
+      source, line = { path = row.bp.source_path }, row.bp.line or 1
+    elseif row.kind == "fn-bp" and type(row.bp.source) == "table" then
+      source, line = row.bp.source, row.bp.line or 1
     end
-    if src == nil then
+    if source == nil or type(source.path) ~= "string" then
       -- Function breakpoint with no resolved source yet (unverified).
       vim.notify(
         "[nvim-dapper.views.breakpoints] jump-to-source: function breakpoint has no resolved source yet",
@@ -787,7 +787,12 @@ local function register_actions()
     end
     local panel_win = (ctx and ctx.win) or 0
     local target = navigation.resolve_target_window(panel_win, source_win_candidate)
-    navigation.open_source(target, panel_win, src, line, 1)
+    navigation.open_location(target, panel_win, {
+      source = source,
+      line = line,
+      column = 1,
+      session = navigation.source_session(ctx, row.bp),
+    })
   end)
 
   actions.action("retry", function(ctx, _node)

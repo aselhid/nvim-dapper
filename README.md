@@ -108,7 +108,11 @@ require("nvim-dapper").setup({
 
 This option installs Dapper's managed `nvim-dap` `switchbuf` function. It
 reuses an eligible editing window for stopped source, including unopened source
-buffers, and opens a split only when no editing window is available. Plain
+buffers, and opens a split only when no editing window is available. When
+enabled, Dapper also applies the managed policy to adapter-specific
+`dap.defaults.<type>.switchbuf` values for active sessions and restores the
+prior values when disabled. If `nvim-dap` loads after `setup()`, Dapper keeps
+the opt-in pending and installs the policy once `dap` is available. Plain
 `setup({})` leaves any existing `nvim-dap` `switchbuf` value intact.
 
 See [`docs/keymaps.md`](docs/keymaps.md) for the full default table,

@@ -1722,6 +1722,24 @@ function M.teardown()
   M._reset()
 end
 
+---Install or remove a raw nvim-dap on_session listener.
+---This keeps direct `dap.listeners` mutation inside the session boundary while
+---still allowing integration modules to observe active session changes.
+---@param key string
+---@param handler fun(old_session: table|nil, new_session: table|nil)|nil
+---@return boolean
+function M.set_dap_on_session_listener(key, handler)
+  if type(key) ~= "string" or key == "" then
+    error("[nvim-dapper.session.manager] set_dap_on_session_listener: key must be a non-empty string", 2)
+  end
+  local ok, dap = pcall(require, "dap")
+  if not ok or type(dap) ~= "table" then return false end
+  dap.listeners = dap.listeners or {}
+  dap.listeners.on_session = dap.listeners.on_session or {}
+  dap.listeners.on_session[key] = handler
+  return true
+end
+
 ---Reset all internal state.  Used by the test harness between tests and by
 ---teardown().  Cancels pending timers so they cannot fire against a fresh
 ---session table after reload (which could happen with reused session ids).

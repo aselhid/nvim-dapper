@@ -12,6 +12,7 @@ local api = vim.api
 local conventions = require("nvim-dapper.views.conventions")
 local entries_mod = require("nvim-dapper.views.console.entries")
 local fetch       = require("nvim-dapper.views.console.fetch")
+local navigation  = require("nvim-dapper.views.source_navigation")
 local prompt_mod  = require("nvim-dapper.views.console.prompt")
 local tree        = require("nvim-dapper.views.console.tree")
 
@@ -296,25 +297,15 @@ end
 
 -- ─── jump-to-source helper ──────────────────────────────────────────────────
 
-local function open_source(ctx, path, line, col)
+local function open_source(ctx, source, line, col, node)
   local panel_win = ctx and ctx.win or 0
-  local target = source_win_candidate
-  if not target
-     or not api.nvim_win_is_valid(target)
-     or target == panel_win
-     or api.nvim_win_get_tabpage(target) ~= api.nvim_win_get_tabpage(panel_win) then
-    target = nil
-    for _, w in ipairs(api.nvim_tabpage_list_wins(api.nvim_win_get_tabpage(panel_win))) do
-      if w ~= panel_win then target = w; break end
-    end
-  end
-  if target == nil then
-    vim.notify("[nvim-dapper] Console: no candidate source window", vim.log.levels.INFO)
-    return
-  end
-  api.nvim_set_current_win(target)
-  vim.cmd("keepalt edit " .. vim.fn.fnameescape(path))
-  pcall(api.nvim_win_set_cursor, target, { line or 1, math.max(0, (col or 1) - 1) })
+  local target = navigation.resolve_target_window(panel_win, source_win_candidate)
+  navigation.open_location(target, panel_win, {
+    source = source,
+    line = line,
+    column = col or 1,
+    session = navigation.source_session(ctx, node),
+  })
 end
 
 -- ─── Action handlers ────────────────────────────────────────────────────────
@@ -346,12 +337,12 @@ local function register_actions()
         vim.notify("[nvim-dapper] Console: entry expressions have no source location", vim.log.levels.INFO)
         return
       end
-      local src  = node.source and type(node.source.path) == "string" and node.source.path or nil
+      local src  = type(node.source) == "table" and node.source or nil
       if src == nil then
         vim.notify("[nvim-dapper] Console: no source location available", vim.log.levels.INFO)
         return
       end
-      return open_source(ctx, src, node.line or 1, node.column or 1)
+      return open_source(ctx, src, node.line or 1, node.column or 1, node)
     end
     -- Else: read from the row under the cursor.
     local buf = current_buf
@@ -359,8 +350,8 @@ local function register_actions()
     if meta == nil then return end
     if meta.kind == "output" then
       local e = meta.entry
-      if e and e.source and type(e.source.path) == "string" then
-        return open_source(ctx, e.source.path, e.line or 1, e.column or 1)
+      if e and type(e.source) == "table" then
+        return open_source(ctx, e.source, e.line or 1, e.column or 1, e)
       end
       vim.notify("[nvim-dapper] Console: no source location for this line", vim.log.levels.INFO)
       return

@@ -3,6 +3,7 @@
 local H = require("tests.session.mock_adapter")
 local dap_stub = require("tests.helpers.dap_stub")
 local reload_watches = require("tests.helpers.reload_watches")
+local source_session = require("tests.helpers.source_session")
 
 local function fresh()
   H.reset(); H.setup(); reload_watches.reload()
@@ -133,6 +134,34 @@ describe("watches-view jump-to-source", function()
     -- Cursor on line 2.
     local cursor = vim.api.nvim_win_get_cursor(0)
     assert.equals(2, cursor[1])
+  end)
+
+  it("passes sourceReference child rows to the DAP-aware source helper with session context", function()
+    panel = fresh()
+    persist_path = tmp_path()
+    write_watches(persist_path, { "obj" })
+    local src_path = tmp_source()
+    vim.cmd("edit " .. vim.fn.fnameescape(src_path))
+
+    H.start_session("s1"); H.init_session("s1")
+    dap_stub.install({ active = true })
+    view = require("nvim-dapper.views.watches")
+    view._set_persist_path(persist_path)
+    view.setup({})
+    panel.open("watches")
+
+    local session = source_session.make("watches-session", "watch\nsource")
+    view.dispatch("jump-to-source", { win = panel.get_win(), session = session }, {
+      name = "field",
+      variablesReference = 0,
+      source = { path = "generated-watch.js", sourceReference = 24 },
+      line = 2,
+      column = 1,
+    })
+
+    assert.equals(1, #session.calls)
+    assert.equals(24, session.calls[1].args.sourceReference)
+    assert.same({ "watch", "source" }, vim.api.nvim_buf_get_lines(vim.api.nvim_get_current_buf(), 0, -1, false))
   end)
 
   it("11.6 child-row fallback skips a console window", function()

@@ -164,10 +164,14 @@ end
 -- concrete `hi link`). The `installed` flag is a documentation aid that
 -- short-circuits the loop on the common re-require path.
 
-local installed = false
+local HIGHLIGHT_AUGROUP_NAME = "DapperViewConventionsHighlights"
 
-local function _install_highlights()
-  if installed then return end
+local installed = false
+local highlight_augroup = nil
+local colorscheme_autocmd_installed = false
+
+local function _install_highlights(force)
+  if installed and not force then return end
   if not (vim and vim.cmd) then
     -- The module remains requireable from stock Lua (e.g. lint scripts);
     -- highlight installation is a no-op in that context.
@@ -178,6 +182,19 @@ local function _install_highlights()
     vim.cmd(string.format("hi default link %s %s", entry.group, entry.link))
   end
   installed = true
+end
+
+local function install_colorscheme_autocmd()
+  if not (vim and vim.api and vim.api.nvim_create_autocmd) then return end
+  if colorscheme_autocmd_installed then return end
+  highlight_augroup = vim.api.nvim_create_augroup(HIGHLIGHT_AUGROUP_NAME, { clear = true })
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = highlight_augroup,
+    callback = function()
+      _install_highlights(true)
+    end,
+  })
+  colorscheme_autocmd_installed = true
 end
 
 -- Test-only hook. Forcibly clears the type-aware highlight family and
@@ -194,6 +211,11 @@ end
 -- `_install_highlights()` directly, which is idempotent against user
 -- re-links by Neovim's `hi default link` semantics.
 local function _reset()
+  if highlight_augroup ~= nil and vim and vim.api then
+    pcall(vim.api.nvim_clear_autocmds, { group = highlight_augroup })
+  end
+  highlight_augroup = nil
+  colorscheme_autocmd_installed = false
   if vim and vim.cmd then
     for _, entry in ipairs(M_data.highlights) do
       pcall(function() vim.cmd("hi clear " .. entry.group) end)
@@ -201,6 +223,7 @@ local function _reset()
   end
   installed = false
   _install_highlights()
+  install_colorscheme_autocmd()
 end
 
 local function freeze(inner)
@@ -228,5 +251,6 @@ local M = freeze(M_data)
 
 -- Install at first require (singleton via Lua's `package.loaded` cache).
 _install_highlights()
+install_colorscheme_autocmd()
 
 return M
